@@ -20,7 +20,9 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
   Workshop tag (type, age rating, category, genre, resolution, features, asset and script tags);
   your filter choices are remembered
 - Subscribe and unsubscribe with one click, from the Workshop tab or by right-clicking an installed
-  wallpaper
+  wallpaper. Unsubscribing deletes the wallpaper's files from your computer straight away
+- Select mode: tick several installed wallpapers and unsubscribe from all of them at once
+- Every tile shows the wallpaper's size; sort your library by name, size, date added or popularity
   (sign in to Steam once inside the app; Steam downloads the wallpapers, so keep it running)
 - New Workshop downloads appear automatically
 - A button to copy a wallpaper's name and Workshop ID

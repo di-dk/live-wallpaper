@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -109,9 +110,20 @@ def workshop_tags(ticked):
     return required, excluded
 
 
-# Runs inside a Workshop item page (so it carries the Steam login) and does what the page's own
-# Subscribe button does: a POST to sharedfiles/subscribe or sharedfiles/unsubscribe.
+# The page the hidden web view keeps open to send requests from. It only shows when signed in
+# (otherwise Steam redirects to its sign-in page) and it carries the session id requests need.
+WORKSHOP_HOME_PAGE = "https://steamcommunity.com/my/"
+SORTS = [("name", "Name"), ("size", "Size, largest first"), ("small", "Size, smallest first"),
+         ("added", "Date added, newest first"), ("oldest", "Date added, oldest first"),
+         ("popular", "Popularity")]
+WORKSHOP_DETAILS = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+WS_INFO_FILE = os.path.expanduser("~/.cache/wallpaper-gui/workshop-info.json")
+# Runs inside that page and does what a Workshop page's own Subscribe button does: a POST to
+# sharedfiles/subscribe or sharedfiles/unsubscribe.
 WS_ACTION_JS = """
+if (location.pathname.startsWith('/login')) return JSON.stringify({login: true});
+const busy = /too many requests/i.test(document.body ? document.body.innerText.slice(0, 4000) : '');
+if (busy) return JSON.stringify({busy: true});
 if (typeof g_sessionID !== 'string') return JSON.stringify({error: 'page'});
 if (typeof g_steamID === 'undefined' || !g_steamID) return JSON.stringify({login: true});
 const body = new URLSearchParams({id: id, appid: appid, sessionid: g_sessionID});
@@ -134,6 +146,7 @@ DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
             "autostart": False, "folders": None, "tweaks": {}, "props": {},
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
+            "sort": "name",           # order of the Installed tab: one of SORTS
             # True while a wallpaper is meant to be showing; the watcher keeps it that way
             "active": False}
 TWEAK_DEFAULTS = {"fit": "fill", "scale": 100, "x": 0, "y": 0, "fliph": False, "flipv": False,
@@ -249,8 +262,19 @@ def scan_folders(folders):
             title = meta.get("title")
             if not isinstance(title, str) or not title.strip():
                 title = os.path.basename(d)
+            size = 0
+            for sub, _dirs, names in os.walk(d):
+                for n in names:
+                    try:
+                        size += os.lstat(os.path.join(sub, n)).st_size
+                    except OSError:
+                        pass
+            try:
+                added = os.stat(d).st_mtime
+            except OSError:
+                added = 0
             items.append({"title": title.strip(), "kind": kind, "key": key,
-                          "video": video, "preview": preview})
+                          "video": video, "preview": preview, "size": size, "added": added})
     items.sort(key=lambda i: i["title"].lower())
     return items
 
@@ -383,6 +407,34 @@ def workshop_thumb(item):
     return None
 
 
+def load_workshop_info():
+    try:
+        with open(WS_INFO_FILE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def fetch_workshop_info(ids):
+    """Subscriber counts for Workshop ids, from Steam's public API. Returns {id: {...}}."""
+    out = {}
+    ids = sorted(ids)
+    for start in range(0, len(ids), 100):
+        chunk = ids[start:start + 100]
+        form = [("itemcount", len(chunk))] + [(f"publishedfileids[{i}]", w) for i, w in enumerate(chunk)]
+        req = urllib.request.Request(WORKSHOP_DETAILS, data=urllib.parse.urlencode(form).encode(),
+                                     headers={"User-Agent": WS_UA})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            found = json.load(r).get("response", {}).get("publishedfiledetails") or []
+        for d in found:
+            if isinstance(d, dict) and d.get("result") == 1:
+                out[str(d.get("publishedfileid"))] = {
+                    "subs": int(d.get("lifetime_subscriptions") or d.get("subscriptions") or 0),
+                    "time": time.time()}
+    return out
+
+
 def human_count(n):
     try:
         n = float(n)
@@ -457,6 +509,21 @@ def workshop_id_of(key):
         return ""
     folder = os.path.basename(key if os.path.isdir(key) else os.path.dirname(key))
     return folder if folder.isdigit() else ""
+
+
+def delete_workshop_folder(folder):
+    """Delete an unsubscribed wallpaper's files. Only ever removes a Workshop item folder:
+    .../<Wallpaper Engine's app id>/<item id>/ with a project.json in it. Returns an error or None."""
+    folder = os.path.realpath(folder)
+    parent = os.path.dirname(folder)
+    if not (os.path.basename(folder).isdigit() and os.path.basename(parent) == WORKSHOP_APP
+            and os.path.isfile(os.path.join(folder, "project.json"))):
+        return "not a Workshop wallpaper folder"
+    try:
+        shutil.rmtree(folder)
+    except OSError as e:
+        return e.strerror or str(e)
+    return None
 
 
 def is_engine_item(key):
@@ -767,6 +834,9 @@ flowboxchild:selected { background: #3a8ee6; }
 .prop-heading { font-weight: bold; margin-top: 6px; }
 .tab { font-weight: bold; padding: 4px 16px; }
 .mark { background: rgba(30, 110, 60, 0.92); color: white; }
+.selbar { background: #2b2f3a; padding: 6px 12px; }
+flowboxchild.picked { background: #d9534f; }
+.picked-mark { background: #d9534f; color: white; font-weight: bold; }
 """
 TEX_W, TEX_H = 480, 270              # thumbnails are stored at this size, then scaled down
 SIDE_W = 330
@@ -878,6 +948,13 @@ def main_gui():
             self.ws_busy = False
             self.ws_selected = None
             self.ws_job = None        # the subscribe or unsubscribe request in progress
+            self.svc_loaded = 0       # when the hidden view's page was loaded (0: not usable)
+            self.ws_queue = []        # (id, action, title) waiting for the request in progress
+            self.ws_batch = 0         # how many requests the current batch started with
+            self.info = load_workshop_info()   # id -> {"subs": n, "time": fetched}
+            self.info_busy = False
+            self.picked = set()       # wallpapers ticked in "Select" mode (their keys)
+            self.pick_marks = {}      # key -> (flowbox child, tick label)
             self.ws_after_login = None
             self.ws_ready = False
             self.ws_pool = ThreadPoolExecutor(max_workers=8)
@@ -908,6 +985,15 @@ def main_gui():
             self.kind = Gtk.DropDown.new_from_strings(KIND_LABELS)
             self.kind.connect("notify::selected", lambda *_a: self.flow.invalidate_filter())
             top.append(self.kind)
+            self.sort = Gtk.DropDown.new_from_strings(["Sort: " + text for _v, text in SORTS])
+            self.sort.set_selected(next((i for i, (v, _t) in enumerate(SORTS)
+                                         if v == self.cfg["sort"]), 0))
+            self.sort.connect("notify::selected", self.on_sort)
+            top.append(self.sort)
+            self.select_btn = Gtk.ToggleButton(label="Select", tooltip_text=(
+                "Tick several wallpapers, then unsubscribe from all of them at once"))
+            self.select_btn.connect("toggled", self.on_select_mode)
+            top.append(self.select_btn)
             for text, handler in (("Add folder…", self.on_add_folder),
                                   ("Rescan", lambda _b: self.rescan()),
                                   ("Open file…", self.on_browse)):
@@ -937,7 +1023,25 @@ def main_gui():
             self.scroll = Gtk.ScrolledWindow(hexpand=True, vexpand=True,
                                              hscrollbar_policy=Gtk.PolicyType.NEVER)
             self.scroll.set_child(self.flow)
-            mid.append(self.scroll)
+            self.sel_bar = Gtk.Box(spacing=8, visible=False)
+            self.sel_bar.add_css_class("selbar")
+            self.sel_label = label(hexpand=True)
+            self.sel_bar.append(self.sel_label)
+            for text, css, handler in (("Select all", None, self.on_select_all),
+                                       ("Select none", None, lambda _b: self.set_picked(set())),
+                                       ("Unsubscribe selected", "destructive-action",
+                                        self.on_unsubscribe_picked),
+                                       ("Done", None, lambda _b: self.select_btn.set_active(False))):
+                b = Gtk.Button(label=text)
+                if css:
+                    b.add_css_class(css)
+                    self.sel_unsub = b
+                b.connect("clicked", handler)
+                self.sel_bar.append(b)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            left.append(self.sel_bar)
+            left.append(self.scroll)
+            mid.append(left)
 
             side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             side.add_css_class("sidebar")
@@ -951,6 +1055,8 @@ def main_gui():
             self.video_label.set_wrap_mode(2)  # word or character, for long titles
             side.append(self.video_label)
             self.video_label.set_selectable(True)
+            self.size_label = label(css="dim")
+            side.append(self.size_label)
             self.copy_btn = Gtk.Button(label="Copy name", halign=Gtk.Align.START,
                                        tooltip_text="Copy this wallpaper's name and Workshop ID")
             self.copy_btn.add_css_class("flat")
@@ -959,7 +1065,7 @@ def main_gui():
             self.unsub_btn = Gtk.Button(label="Unsubscribe…", halign=Gtk.Align.START,
                                         tooltip_text="Unsubscribe from this wallpaper on the Steam "
                                                      "Workshop; Steam then removes its files")
-            self.unsub_btn.add_css_class("flat")
+            self.unsub_btn.add_css_class("destructive-action")
             self.unsub_btn.connect("clicked", self.on_unsubscribe)
             side.append(self.unsub_btn)
 
@@ -1073,6 +1179,14 @@ def main_gui():
             self.flow.remove_all()
             self.sig = library_signature(self.cfg["folders"])
             self.items = scan_folders(self.cfg["folders"])
+            order = self.cfg["sort"]
+            if order in ("size", "small"):
+                self.items.sort(key=lambda i: i["size"], reverse=order == "size")
+            elif order in ("added", "oldest"):
+                self.items.sort(key=lambda i: i["added"], reverse=order == "added")
+            elif order == "popular":
+                self.items.sort(key=lambda i: -self.subs_of(i))
+            self.update_info()
             self.cells, self.sources = [], {}
             self.installed_ids = {workshop_id_of(i["key"]) for i in self.items} - {""}
             self.ws_pending -= self.installed_ids
@@ -1080,7 +1194,7 @@ def main_gui():
             self.ws_marks()
             w = self.thumb_w or THUMB_W
             h = round(w * 9 / 16)
-            quick, slow = [], []
+            quick, slow, ticks = [], [], []
             for item in self.items:
                 # Every thumbnail is locked to 16:9; images are cropped to fill it.
                 pic = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False,
@@ -1095,10 +1209,16 @@ def main_gui():
                                   valign=Gtk.Align.END, halign=Gtk.Align.FILL)
                 title.add_css_class("thumb-title")
                 cell.add_overlay(title)
-                badge = Gtk.Label(label=item["kind"].capitalize(),
+                badge = Gtk.Label(label=item["kind"].capitalize() + " · " + human_size(item["size"]),
                                   valign=Gtk.Align.START, halign=Gtk.Align.START)
                 badge.add_css_class("badge")
                 cell.add_overlay(badge)
+                tick = Gtk.Label(label="✓ Selected", valign=Gtk.Align.START, halign=Gtk.Align.END,
+                                 visible=False)
+                tick.add_css_class("badge")
+                tick.add_css_class("picked-mark")
+                cell.add_overlay(tick)
+                ticks.append((item["key"], cell, tick))
                 click = Gtk.GestureClick(button=3)      # right-click: the wallpaper's menu
                 click.connect("pressed", self.on_tile_menu, item, cell)
                 cell.add_controller(click)
@@ -1113,6 +1233,8 @@ def main_gui():
                         slow.append((pic, item["video"]))
                 if item["key"] == self.cfg["video"]:
                     self.flow.select_child(cell.get_parent())
+            self.pick_marks = {key: (cell.get_parent(), tick) for key, cell, tick in ticks}
+            self.set_picked(self.picked & set(self.pick_marks))
             n, f = len(self.items), len(self.cfg["folders"])
             self.count_label.set_text(
                 f"{n} wallpaper{'s' if n != 1 else ''}"
@@ -1224,6 +1346,49 @@ def main_gui():
             if kind != "all" and self.items[i]["kind"] != kind:
                 return False
             return not self.query or self.query in self.items[i]["title"].lower()
+
+        def subs_of(self, item):
+            return (self.info.get(workshop_id_of(item["key"])) or {}).get("subs", 0)
+
+        def update_info(self):
+            """Fetch subscriber counts that are missing or older than a day, in the background."""
+            now = time.time()
+            want = [w for w in {workshop_id_of(i["key"]) for i in self.items} - {""}
+                    if now - (self.info.get(w) or {}).get("time", 0) > 86400]
+            if not want or self.info_busy:
+                return
+            self.info_busy = True
+
+            def work():
+                try:
+                    got = fetch_workshop_info(want)
+                except (OSError, ValueError):
+                    got = {}
+                # ids Steam no longer knows: remember that too, so they are not asked for all day
+                for w in want:
+                    got.setdefault(w, {"subs": 0, "time": time.time()} if got else None)
+                GLib.idle_add(self.info_loaded, {w: v for w, v in got.items() if v})
+            threading.Thread(target=work, daemon=True).start()
+
+        def info_loaded(self, got):
+            self.info_busy = False
+            if got:
+                self.info.update(got)
+                try:
+                    os.makedirs(os.path.dirname(WS_INFO_FILE), exist_ok=True)
+                    with open(WS_INFO_FILE, "w") as f:
+                        json.dump(self.info, f)
+                except OSError:
+                    pass
+                if self.cfg["sort"] == "popular":
+                    self.rescan()
+                self.refresh()
+            return False
+
+        def on_sort(self, *_a):
+            self.cfg["sort"] = SORTS[min(self.sort.get_selected(), len(SORTS) - 1)][0]
+            save_config(self.cfg)
+            self.rescan()
 
         def watch_library(self):
             """Rescan when Steam adds or removes Workshop items."""
@@ -1490,8 +1655,9 @@ def main_gui():
                               valign=Gtk.Align.END, halign=Gtk.Align.FILL)
             title.add_css_class("thumb-title")
             cell.add_overlay(title)
-            if it["kind"]:
-                badge = Gtk.Label(label=it["kind"], valign=Gtk.Align.START, halign=Gtk.Align.START)
+            text = " · ".join(t for t in (it["kind"], human_size(it["size"]) if it["size"] else "") if t)
+            if text:
+                badge = Gtk.Label(label=text, valign=Gtk.Align.START, halign=Gtk.Align.START)
                 badge.add_css_class("badge")
                 cell.add_overlay(badge)
             mark = Gtk.Label(valign=Gtk.Align.START, halign=Gtk.Align.END, visible=False)
@@ -1632,14 +1798,25 @@ def main_gui():
                            "timer": GLib.timeout_add_seconds(45, self.ws_job_end,
                                                              "Steam did not answer.", True)}
             self.ws_button.set_sensitive(False)
+            step = (f" ({self.ws_batch - len(self.ws_queue)} of {self.ws_batch})"
+                    if self.ws_batch > 1 else "")
             self.ws_say(("Subscribing to " if action == "subscribe" else "Unsubscribing from ")
-                        + self.ws_job["title"] + "…")
-            self.svc.load_uri(WORKSHOP_ITEM + wid)
+                        + self.ws_job["title"] + step + "…")
+            if self.svc_loaded and time.time() - self.svc_loaded < 600:
+                self.svc_send()             # the signed-in page is still open: no reload needed
+            else:
+                self.svc_loaded = 0
+                self.svc.load_uri(WORKSHOP_HOME_PAGE)
 
-        def on_svc_load(self, view, event):
+        def on_svc_load(self, _view, event):
             job = self.ws_job
             if event != WebKit.LoadEvent.FINISHED or not job or job["sent"]:
                 return
+            self.svc_loaded = time.time()
+            self.svc_send()
+
+        def svc_send(self):
+            job, view = self.ws_job, self.svc
             job["sent"] = True
             args = GLib.Variant("a{sv}", {"id": GLib.Variant("s", job["id"]),
                                           "appid": GLib.Variant("s", WORKSHOP_APP),
@@ -1661,20 +1838,27 @@ def main_gui():
                 self.ws_job_end("Steam's answer could not be read (" + str(getattr(e, "message", e)) + ")")
                 return
             wid, action, title = job["id"], job["action"], job["title"]
+            what = "Could not subscribe: " if action == "subscribe" else "Could not unsubscribe: "
+            if answer.get("busy") or answer.get("status") == 429:
+                self.svc_loaded = 0
+                self.ws_job_end(what + "Steam says there were too many requests. "
+                                "Wait a few minutes and try again.")
+                return
             if answer.get("login"):
+                self.svc_loaded = 0
                 if job["retry"]:
                     self.ws_job_end("Still not signed in to Steam. Click “Sign in” and try again.")
                 else:
+                    self.ws_after_login = (wid, action, title)
                     self.ws_job_end("Sign in to Steam in the window that opened. "
                                     "The request continues by itself afterwards.")
-                    self.ws_after_login = (wid, action, title)
                     self.open_workshop(WORKSHOP_LOGIN)
                 return
             if answer.get("success") != 1:
-                why = ("this Workshop page could not be opened" if answer.get("error") else
+                self.svc_loaded = 0
+                why = ("Steam's page could not be read" if answer.get("error") else
                        f"Steam said no (code {answer.get('success')}, HTTP {answer.get('status')})")
-                self.ws_job_end(("Could not subscribe: " if action == "subscribe"
-                                 else "Could not unsubscribe: ") + why)
+                self.ws_job_end(what + why)
                 return
             if action == "subscribe":
                 self.ws_removed.discard(wid)
@@ -1683,17 +1867,51 @@ def main_gui():
                 done = "Subscribed to " + title + ". Steam is downloading it."
             else:
                 self.ws_pending.discard(wid)
-                if wid in self.installed_ids:
-                    self.ws_removed.add(wid)
-                done = "Unsubscribed from " + title + ". Steam removes its files shortly."
-            self.ws_job_end(done)
+                done = "Unsubscribed from " + title + ". " + self.delete_files(wid)
+            if self.ws_batch > 1 and not self.ws_queue:
+                done = f"Done: {self.ws_batch} wallpapers."
+            self.ws_job_end(done, ok=True)
 
-        def ws_job_end(self, message, timed_out=False):
+        def delete_files(self, wid):
+            """Remove an unsubscribed wallpaper from this computer now, without waiting for Steam."""
+            said = "Its files were deleted."
+            for item in [i for i in self.items if workshop_id_of(i["key"]) == wid]:
+                key = item["key"]
+                folder = key if os.path.isdir(key) else os.path.dirname(key)
+                if self.cfg["video"] == key:        # it is the wallpaper on screen: take it down
+                    stop_wallpaper()
+                    self.cfg["video"], self.cfg["active"] = "", False
+                self.cfg["tweaks"].pop(key, None)
+                self.cfg["props"].pop(key, None)
+                err = delete_workshop_folder(folder)
+                if err:
+                    self.ws_removed.add(wid)        # still on disk: at least hide it
+                    said = "Its files could not be deleted (" + err + "); Steam should remove them."
+            try:
+                os.remove(os.path.join(WS_THUMB_DIR, wid))
+            except OSError:
+                pass
+            save_config(self.cfg)
+            self.rescan()
+            self.show_tweaks()
+            self.refresh()
+            return said
+
+        def ws_job_end(self, message, timed_out=False, ok=False):
             job, self.ws_job = self.ws_job, None
             if job:
                 if not timed_out:
                     GLib.source_remove(job["timer"])
+                if not ok and self.ws_queue and not self.ws_after_login:
+                    message += f" Stopped with {len(self.ws_queue)} more to go."
+                    self.ws_queue = []
                 self.ws_say(message)
+                if not ok and not self.ws_after_login:
+                    Gtk.AlertDialog(message="Workshop", detail=message).show(self)
+            if ok and self.ws_queue:        # carry on with the rest of the batch, gently
+                GLib.timeout_add(700, lambda: self.ws_action(*self.ws_queue.pop(0)) and False)
+            elif not self.ws_after_login:
+                self.ws_batch = 0
             self.ws_marks()
             self.show_tweaks_unsub()
             self.flow.invalidate_filter()
@@ -1719,13 +1937,15 @@ def main_gui():
             """After signing in, carry on with the request that needed it."""
             if self.ws_after_login and "steamcommunity.com" in uri and "/login" not in uri:
                 pending, self.ws_after_login = self.ws_after_login, None
+                self.svc_loaded = 0
                 if self.workshop is not None:
                     self.workshop.close()
                 self.ws_action(*pending, retry=True)
 
         def on_workshop_closed(self, _win):
             self.workshop = None
-            self.ws_after_login = None
+            if self.ws_after_login and not self.ws_job:    # sign-in window closed without signing in
+                self.ws_after_login, self.ws_queue, self.ws_batch = None, [], 0
             return False
 
         def on_unsubscribe(self, _btn):
@@ -1741,7 +1961,7 @@ def main_gui():
                 self.ws_action(wid, "subscribe", title)
                 return
             dlg = Gtk.AlertDialog(message="Unsubscribe from “" + title + "”?",
-                                  detail="It leaves your library and Steam removes its files.",
+                                  detail="Its files are deleted from this computer.",
                                   buttons=["Cancel", "Unsubscribe"], cancel_button=0, default_button=0)
 
             def chosen(d, res):
@@ -1751,6 +1971,71 @@ def main_gui():
                 except GLib.Error:
                     pass
             dlg.choose(self, None, chosen)
+
+        # ---- selecting several wallpapers ----------------------------
+        def on_select_mode(self, btn):
+            on = btn.get_active()
+            self.sel_bar.set_visible(on)
+            # While ticking, the grid's own single highlight would only confuse.
+            self.flow.set_selection_mode(Gtk.SelectionMode.NONE if on else Gtk.SelectionMode.SINGLE)
+            self.set_picked(set())
+            if not on:
+                for i, item in enumerate(self.items):
+                    if item["key"] == self.cfg["video"]:
+                        self.flow.select_child(self.flow.get_child_at_index(i))
+
+        def set_picked(self, keys):
+            self.picked = set(keys)
+            for key, (child, tick) in self.pick_marks.items():
+                on = key in self.picked
+                tick.set_visible(on)
+                (child.add_css_class if on else child.remove_css_class)("picked")
+            n = len(self.picked)
+            self.sel_label.set_text(f"{n} selected" if n else "Click wallpapers to select them.")
+            self.sel_unsub.set_sensitive(bool(n))
+            self.sel_unsub.set_label(f"Unsubscribe {n} selected" if n else "Unsubscribe selected")
+
+        def on_select_all(self, _btn):
+            """Tick every Workshop wallpaper the search and type filter currently show."""
+            keys = set()
+            for i, item in enumerate(self.items):
+                child = self.flow.get_child_at_index(i)
+                if child and child.get_child_visible() and workshop_id_of(item["key"]):
+                    keys.add(item["key"])
+            self.set_picked(keys)
+
+        def on_unsubscribe_picked(self, _btn):
+            chosen = [(workshop_id_of(i["key"]), i["title"]) for i in self.items
+                      if i["key"] in self.picked]
+            if not chosen:
+                return
+            names = "\n".join("• " + t for _w, t in chosen[:8])
+            if len(chosen) > 8:
+                names += f"\n… and {len(chosen) - 8} more"
+            n = len(chosen)
+            dlg = Gtk.AlertDialog(
+                message=f"Unsubscribe from {n} wallpaper{'s' if n != 1 else ''}?",
+                detail=names + "\n\nTheir files are deleted from this computer.",
+                buttons=["Cancel", "Unsubscribe"], cancel_button=0, default_button=0)
+
+            def answered(d, res):
+                try:
+                    if d.choose_finish(res) != 1:
+                        return
+                except GLib.Error:
+                    return
+                self.select_btn.set_active(False)
+                self.ws_actions([(wid, "unsubscribe", title) for wid, title in chosen])
+            dlg.choose(self, None, answered)
+
+        def ws_actions(self, jobs):
+            """Send several subscribe or unsubscribe requests, one after another."""
+            if self.ws_job:
+                self.ws_say("Still working on the previous request…")
+                return
+            self.ws_queue = list(jobs[1:])
+            self.ws_batch = len(jobs)
+            self.ws_action(*jobs[0])
 
         def on_tile_menu(self, _gesture, _n, x, y, item, cell):
             """Right-click on an installed wallpaper, as in Wallpaper Engine."""
@@ -1797,6 +2082,12 @@ def main_gui():
         def on_pick(self, _flow, child):
             """Clicking a thumbnail applies it right away, like Wallpaper Engine."""
             item = self.items[child.get_index()]
+            if self.select_btn.get_active():      # ticking wallpapers, not applying them
+                if workshop_id_of(item["key"]):
+                    self.set_picked(self.picked ^ {item["key"]})
+                else:
+                    self.sel_label.set_text("“" + item["title"] + "” is not from the Workshop.")
+                return
             self.cfg["video"] = item["key"]
             self.show_tweaks()
             self.update_preview()
@@ -2039,6 +2330,12 @@ def main_gui():
             v = self.cfg["video"]
             title = next((i["title"] for i in self.items if i["key"] == v), os.path.basename(v))
             self.video_label.set_text(title if v else "No wallpaper selected")
+            item = next((i for i in self.items if i["key"] == v), None)
+            self.size_label.set_text(
+                item["kind"].capitalize() + ", " + human_size(item["size"]) + time.strftime(
+                    ", added %d %b %Y", time.localtime(item["added"]))
+                + (f"\n{human_count(self.subs_of(item))} subscribers" if self.subs_of(item) else "")
+                if item else "")
             if not self.error:
                 self.status.set_text("Wallpaper is " + ("running" if is_running() else "stopped"))
             return True
