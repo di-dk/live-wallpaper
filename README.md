@@ -15,6 +15,13 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - Each wallpaper's own settings (sliders, toggles, colours, choices), remembered per wallpaper
 - A per-wallpaper switch to draw scene characters as still images, as a fallback
 - For videos: alignment, scale, offset, flip, brightness, contrast, saturation, hue, gamma and speed, applied live
+- A Workshop tab that works like Wallpaper Engine's: browse and search every Workshop wallpaper in a
+  thumbnail grid, sort by trending, most subscribed, top rated or newest, and filter with every
+  Workshop tag (type, age rating, category, genre, resolution, features, asset and script tags);
+  your filter choices are remembered
+- Subscribe and unsubscribe with one click, from the Workshop tab or by right-clicking an installed
+  wallpaper
+  (sign in to Steam once inside the app; Steam downloads the wallpapers, so keep it running)
 - New Workshop downloads appear automatically
 - A button to copy a wallpaper's name and Workshop ID
 - Optional start at login
@@ -25,6 +32,7 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 ## Requirements
 
 - Python 3 with GTK 4 bindings (`python3-gi`, `gir1.2-gtk-4.0`)
+- `gir1.2-webkit-6.0` for subscribing inside the app (optional; without it the Subscribe button opens Steam)
 - `ffmpeg` (video thumbnails)
 - `mpvpaper` at `~/.local/bin/mpvpaper` (video wallpapers)
 - `linux-wallpaperengine` built in `~/.local/src/lwpe/build/output` (scene and web wallpapers, optional)
