@@ -1,40 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
   <defs>
     <linearGradient id="background" x1="20" y1="8" x2="238" y2="250" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#29215f"/>
-      <stop offset=".48" stop-color="#202958"/>
-      <stop offset="1" stop-color="#075c60"/>
+      <stop stop-color="#ff7a1a"/>
+      <stop offset=".5" stop-color="#f23b1f"/>
+      <stop offset="1" stop-color="#b3122d"/>
     </linearGradient>
     <radialGradient id="highlight" cx="73" cy="30" r="172" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#a099ff" stop-opacity=".26"/>
-      <stop offset="1" stop-color="#a099ff" stop-opacity="0"/>
+      <stop stop-color="#ffd27a" stop-opacity=".4"/>
+      <stop offset="1" stop-color="#ffd27a" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="rim" x2=".8" y2="1">
-      <stop stop-color="#dedaff" stop-opacity=".48"/>
-      <stop offset="1" stop-color="#9afbec" stop-opacity=".1"/>
+      <stop stop-color="#fff0d2" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#ffb38a" stop-opacity=".12"/>
     </linearGradient>
     <linearGradient id="frame" x2=".75" y2="1">
-      <stop stop-color="#f8f6ff"/>
-      <stop offset=".55" stop-color="#d6defc"/>
-      <stop offset="1" stop-color="#8fccc8"/>
+      <stop stop-color="#fffaf2"/>
+      <stop offset=".55" stop-color="#ffe7cc"/>
+      <stop offset="1" stop-color="#ffbf94"/>
     </linearGradient>
     <linearGradient id="sky" x2=".85" y2="1">
-      <stop stop-color="#3b3e90"/>
-      <stop offset="1" stop-color="#206f85"/>
+      <stop stop-color="#5a1230"/>
+      <stop offset="1" stop-color="#d9381e"/>
     </linearGradient>
     <linearGradient id="sun" x2="0" y2="1">
-      <stop stop-color="#fff5c3"/>
-      <stop offset="1" stop-color="#ffc38b"/>
+      <stop stop-color="#fffbd0"/>
+      <stop offset="1" stop-color="#ffd24d"/>
     </linearGradient>
     <linearGradient id="mountains" x2=".2" y2="1">
-      <stop stop-color="#91f1dc"/>
-      <stop offset="1" stop-color="#36aa9e"/>
+      <stop stop-color="#ffb347"/>
+      <stop offset="1" stop-color="#ff6a1f"/>
     </linearGradient>
     <clipPath id="screen">
       <rect x="50" y="61" width="156" height="101" rx="12"/>
     </clipPath>
     <filter id="shadow" x="21" y="36" width="214" height="186" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#080c2b" flood-opacity=".5"/>
+      <feDropShadow dx="0" dy="7" stdDeviation="6" flood-color="#4a0610" flood-opacity=".5"/>
     </filter>
   </defs>
 
@@ -43,16 +43,16 @@
   <rect x="5" y="5" width="246" height="246" rx="55" fill="none" stroke="url(#rim)" stroke-width="2"/>
 
   <g filter="url(#shadow)">
-    <path d="M119 168h18l4 20h15a6 6 0 0 1 0 12h-56a6 6 0 0 1 0-12h15z" fill="#a8cbdc"/>
+    <path d="M119 168h18l4 20h15a6 6 0 0 1 0 12h-56a6 6 0 0 1 0-12h15z" fill="#ffc9a3"/>
     <rect x="38" y="49" width="180" height="125" rx="23" fill="url(#frame)"/>
     <g clip-path="url(#screen)">
       <rect x="50" y="61" width="156" height="101" fill="url(#sky)"/>
       <circle cx="143" cy="91" r="14" fill="url(#sun)"/>
-      <path d="m105 155 61-48q4-3 8 0l38 29v30H105z" fill="#4a9fba"/>
+      <path d="m105 155 61-48q4-3 8 0l38 29v30H105z" fill="#c2261f"/>
       <path d="m45 145 48-44q5-4 10 0l68 64H45z" fill="url(#mountains)"/>
-      <path d="M46 153c35-13 57-12 82-2 23 9 44 9 80-4v18H46z" fill="#167e80" opacity=".8"/>
+      <path d="M46 153c35-13 57-12 82-2 23 9 44 9 80-4v18H46z" fill="#7d0f2a" opacity=".85"/>
     </g>
-    <circle cx="185" cy="151" r="22" fill="#122842" stroke="#c3f6eb" stroke-width="3"/>
-    <path d="M180 141q0-2 2-1l13 9q3 2 0 4l-13 9q-2 1-2-1z" fill="#f3fffb"/>
+    <circle cx="185" cy="151" r="22" fill="#6b0c24" stroke="#ffe9c9" stroke-width="3"/>
+    <path d="M180 141q0-2 2-1l13 9q3 2 0 4l-13 9q-2 1-2-1z" fill="#fff6e8"/>
   </g>
 </svg>
