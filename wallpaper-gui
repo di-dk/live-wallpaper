@@ -1757,7 +1757,8 @@ def main_gui():
             self.ws_title = label("Select a wallpaper", "wp-title", wrap=True, max_width_chars=26)
             self.ws_title.set_selectable(True)
             side.append(self.ws_title)
-            self.ws_meta = label("Click any wallpaper to see its details here, then subscribe.",
+            self.ws_meta = label("Click any wallpaper to see its details here, then subscribe. "
+                                 "Double-click one to open its full Workshop page.",
                                  css="dim", wrap=True, max_width_chars=34)
             side.append(self.ws_meta)
             self.ws_tags = label(css="dim", wrap=True, max_width_chars=34)
@@ -2006,7 +2007,11 @@ def main_gui():
             """One Workshop wallpaper as a square tile: (widget, picture, installed-mark)."""
             pic = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False)
             pic.set_size_request(WS_TILE, WS_TILE)
-            cell = Gtk.Overlay(tooltip_text=it["title"])
+            cell = Gtk.Overlay(tooltip_text=it["title"] + "\nDouble-click to open its Workshop page")
+            more = Gtk.GestureClick(button=1)       # double-click: read more in the app's own browser
+            more.connect("pressed", lambda _g, n, _x, _y, wid=it["id"]: n == 2 and self.open_workshop(
+                WORKSHOP_ITEM + wid))
+            cell.add_controller(more)
             cell.set_size_request(WS_TILE, WS_TILE)
             cell.set_child(pic)
             title = Gtk.Label(label=it["title"], xalign=0, ellipsize=3,
