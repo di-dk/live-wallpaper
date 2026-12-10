@@ -1,5 +1,5 @@
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.cpp b/src/WallpaperEngine/Application/ApplicationContext.cpp
-index e86f750..8836d27 100644
+index e86f750b..8836d27b 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.cpp
 +++ b/src/WallpaperEngine/Application/ApplicationContext.cpp
 @@ -242,7 +242,12 @@ const ApplicationContext::PlaylistDefinition& ApplicationContext::getPlaylistFro
@@ -35,7 +35,7 @@ index e86f750..8836d27 100644
      if (bgIdOrPath.find ('/') == std::string::npos) {
  	return Steam::FileSystem::workshopDirectory (WORKSHOP_APP_ID, bgIdOrPath);
 diff --git a/src/WallpaperEngine/Application/ApplicationContext.h b/src/WallpaperEngine/Application/ApplicationContext.h
-index 6a73fe9..97b874d 100644
+index 6a73fe92..97b874d9 100644
 --- a/src/WallpaperEngine/Application/ApplicationContext.h
 +++ b/src/WallpaperEngine/Application/ApplicationContext.h
 @@ -244,8 +244,12 @@ public:
@@ -52,7 +52,7 @@ index 6a73fe9..97b874d 100644
      int m_argc;
      /** Program arguments on startup */
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107af..a289cbc 100644
+index c9107afc..a289cbce 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -225,7 +225,7 @@ void WallpaperApplication::loadBackgrounds () {
@@ -73,8 +73,29 @@ index c9107af..a289cbc 100644
  	if (!json.contains ("type") || !json.contains ("file")) {
  	    sLog.error ("Preflight failed for ", path, ": missing required fields");
  	    return false;
+diff --git a/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp b/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
+index e13a2d53..79e36d3f 100644
+--- a/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
++++ b/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
+@@ -55,7 +55,16 @@ WallpaperEngine::Data::Builders::ColorBuilder::parse (const std::string& value,
+ 	throw std::invalid_argument ("Invalid color value");
+     }
+ 
++    // Whole numbers are 0-255 only when one of them is above 1: Wallpaper Engine writes its own
++    // colours as 0-1 and drops the decimals when it can ("1 1 1" is white, not almost black)
++    bool byteRange = false;
+     if (copy.find ('.') == std::string::npos) {
++	const auto whole = vectorSize == 3 ? glm::ivec4 (VectorBuilder::parse<glm::ivec3> (copy), 0)
++					   : VectorBuilder::parse<glm::ivec4> (copy);
++	byteRange = whole.r > 1 || whole.g > 1 || whole.b > 1 || whole.a > 1;
++    }
++
++    if (byteRange) {
+ 	const auto final = vectorSize == 3 ? glm::ivec4 (VectorBuilder::parse<glm::ivec3> (copy), alpha * 255)
+ 					   : VectorBuilder::parse<glm::ivec4> (copy);
+ 
 diff --git a/src/WallpaperEngine/Data/JSON.h b/src/WallpaperEngine/Data/JSON.h
-index 9e2b64e..ee68cfa 100644
+index 9e2b64e9..ee68cfaf 100644
 --- a/src/WallpaperEngine/Data/JSON.h
 +++ b/src/WallpaperEngine/Data/JSON.h
 @@ -155,4 +155,54 @@ private:
@@ -133,7 +154,7 @@ index 9e2b64e..ee68cfa 100644
 +
  } // namespace WallpaperEngine::Data::JSON
 diff --git a/src/WallpaperEngine/Data/Model/DynamicValue.cpp b/src/WallpaperEngine/Data/Model/DynamicValue.cpp
-index d41028f..deeaa3e 100644
+index d41028f0..deeaa3ea 100644
 --- a/src/WallpaperEngine/Data/Model/DynamicValue.cpp
 +++ b/src/WallpaperEngine/Data/Model/DynamicValue.cpp
 @@ -1,3 +1,6 @@
@@ -273,7 +294,7 @@ index d41028f..deeaa3e 100644
 +    }
 +}
 diff --git a/src/WallpaperEngine/Data/Model/DynamicValue.h b/src/WallpaperEngine/Data/Model/DynamicValue.h
-index 4843dca..e19a882 100644
+index 4843dcad..e19a882f 100644
 --- a/src/WallpaperEngine/Data/Model/DynamicValue.h
 +++ b/src/WallpaperEngine/Data/Model/DynamicValue.h
 @@ -137,7 +137,33 @@ public:
@@ -311,7 +332,7 @@ index 4843dca..e19a882 100644
       * Notifies any listeners that the value has changed
       */
 diff --git a/src/WallpaperEngine/Data/Model/Object.h b/src/WallpaperEngine/Data/Model/Object.h
-index 8c9f522..9394af8 100644
+index 8c9f5222..9394af87 100644
 --- a/src/WallpaperEngine/Data/Model/Object.h
 +++ b/src/WallpaperEngine/Data/Model/Object.h
 @@ -25,6 +25,8 @@ struct ObjectData {
@@ -333,7 +354,7 @@ index 8c9f522..9394af8 100644
  
  struct ImageData {
 diff --git a/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp b/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
-index 777fa1a..0c35bcb 100644
+index 777fa1a2..0c35bcb8 100644
 --- a/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
 @@ -63,6 +63,51 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
@@ -389,7 +410,7 @@ index 777fa1a..0c35bcb 100644
  	std::map<std::string, UserSettingUniquePtr> scriptProps;
  
 diff --git a/src/WallpaperEngine/Data/Parsers/EffectParser.cpp b/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
-index d3d9450..7c71716 100644
+index d3d9450c..7c71716b 100644
 --- a/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/EffectParser.cpp
 @@ -11,7 +11,7 @@ using namespace WallpaperEngine::Data::Parsers;
@@ -402,7 +423,7 @@ index d3d9450..7c71716 100644
      return parse (effectJson, project);
  }
 diff --git a/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp b/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
-index 689fb80..a8a2e31 100644
+index 689fb803..a8a2e31d 100644
 --- a/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/MaterialParser.cpp
 @@ -10,7 +10,7 @@ using namespace WallpaperEngine::Data::Parsers;
@@ -415,7 +436,7 @@ index 689fb80..a8a2e31 100644
      return parse (materialJson, filename, project);
  }
 diff --git a/src/WallpaperEngine/Data/Parsers/ModelParser.cpp b/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
-index 9e90b44..84ee4f9 100644
+index 9e90b44f..84ee4f9a 100644
 --- a/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/ModelParser.cpp
 @@ -11,7 +11,7 @@ using namespace WallpaperEngine::Data::Parsers;
@@ -428,7 +449,7 @@ index 9e90b44..84ee4f9 100644
      return parse (model, project, filename);
  }
 diff --git a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
-index 51f92f3..b6d1895 100644
+index 51f92f30..b6d1895b 100644
 --- a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
 @@ -41,6 +41,7 @@ ObjectUniquePtr ObjectParser::parse (const JSON& it, const Project& project) {
@@ -465,7 +486,7 @@ index 51f92f3..b6d1895 100644
  		sLog.error ("Cannot load particle file: ", particleFile, " - ", e.what ());
  	    }
 diff --git a/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp b/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
-index d09591d..afbbc91 100644
+index d09591d5..afbbc913 100644
 --- a/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
 @@ -5,6 +5,16 @@ using namespace WallpaperEngine::Data::Parsers;
@@ -486,7 +507,7 @@ index d09591d..afbbc91 100644
      const auto type = it.optional ("type");
  
 diff --git a/src/WallpaperEngine/Data/Parsers/PropertyParser.h b/src/WallpaperEngine/Data/Parsers/PropertyParser.h
-index 792d9fe..50afa17 100644
+index 792d9feb..50afa176 100644
 --- a/src/WallpaperEngine/Data/Parsers/PropertyParser.h
 +++ b/src/WallpaperEngine/Data/Parsers/PropertyParser.h
 @@ -9,6 +9,7 @@ using namespace WallpaperEngine::Data::Model;
@@ -498,7 +519,7 @@ index 792d9fe..50afa17 100644
  private:
      static PropertySharedPtr parseCombo (const JSON& it, const std::string& name);
 diff --git a/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp b/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
-index c108a0d..b8d2e3f 100644
+index c108a0df..b8d2e3f2 100644
 --- a/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
 +++ b/src/WallpaperEngine/Data/Parsers/WallpaperParser.cpp
 @@ -1,5 +1,8 @@
@@ -541,7 +562,7 @@ index c108a0d..b8d2e3f 100644
                      .farz = camera.user ("farz", properties, 1000.0f),
                      .fov = camera.user ("fov", properties, 50.0f)
 diff --git a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
-index fb34be6..6f41c3f 100644
+index fb34be60..6f41c3f3 100644
 --- a/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
 +++ b/src/WallpaperEngine/FileSystem/Adapters/Package.cpp
 @@ -9,14 +9,26 @@
@@ -582,10 +603,11 @@ index fb34be6..6f41c3f 100644
  	}
      }
 diff --git a/src/WallpaperEngine/Render/Objects/CImage.cpp b/src/WallpaperEngine/Render/Objects/CImage.cpp
-index 470e295..7f17bb9 100644
+index 470e2950..bfc20ab1 100644
 --- a/src/WallpaperEngine/Render/Objects/CImage.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CImage.cpp
-@@ -1,3 +1,7 @@
+@@ -1,3 +1,8 @@
++#include <algorithm>
 +#include <limits>
 +#include <cmath>
 +#include <stdexcept>
@@ -593,7 +615,7 @@ index 470e295..7f17bb9 100644
  #include "CImage.h"
  
  #include "CRenderable.h"
-@@ -129,13 +133,19 @@ CImage::ResolvedTransform CImage::localTransform (const Object& object) {
+@@ -129,13 +134,19 @@ CImage::ResolvedTransform CImage::localTransform (const Object& object) {
  }
  
  CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const {
@@ -613,7 +635,7 @@ index 470e295..7f17bb9 100644
      chain[count++] = current;
  
      while (current->parent.has_value ()) {
-@@ -143,11 +153,12 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
+@@ -143,11 +154,12 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
  	    sLog.error ("Parent transform chain is too deep; possible cycle at object id=", current->id);
  	    break;
  	}
@@ -627,7 +649,7 @@ index 470e295..7f17bb9 100644
  	chain[count++] = current;
      }
  
-@@ -156,6 +167,23 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
+@@ -156,6 +168,23 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
      ResolvedTransform resolved = localTransform (*chain[count - 1]);
      for (int i = count - 2; i >= 0; --i) {
  	ResolvedTransform local = localTransform (*chain[i]);
@@ -651,7 +673,7 @@ index 470e295..7f17bb9 100644
  	const glm::vec2 offset
  	    = rotateVec2 ({ local.origin.x * resolved.scale.x, local.origin.y * resolved.scale.y }, resolved.angle);
  	local.origin.x = resolved.origin.x + offset.x;
-@@ -167,6 +195,47 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
+@@ -167,6 +196,47 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
      return resolved;
  }
  
@@ -699,7 +721,7 @@ index 470e295..7f17bb9 100644
  CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
      CObject (scene, image), CRenderable (scene, image, *image.model->material), ScriptableObject (scene, image),
      m_sceneSpacePosition (GL_NONE), m_copySpacePosition (GL_NONE), m_passSpacePosition (GL_NONE),
-@@ -422,24 +491,624 @@ CImage::~CImage () {
+@@ -422,24 +492,624 @@ CImage::~CImage () {
      }
  }
  
@@ -1327,7 +1349,7 @@ index 470e295..7f17bb9 100644
  	    sLog.error ("Unsupported puppet model header ", puppetVersion, " in ", *this->getImage ().model->puppet);
  	    return false;
  	}
-@@ -456,16 +1125,36 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
+@@ -456,16 +1126,36 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
  	auto meshBuffer = std::make_unique<char[]> (data.size ());
  	std::copy (data.begin (), data.end (), meshBuffer.get ());
  	const BinaryReader reader (std::make_shared<MemoryStream> (std::move (meshBuffer), data.size ()));
@@ -1371,7 +1393,7 @@ index 470e295..7f17bb9 100644
  	std::vector<GLfloat> texcoords;
  	std::vector<GLushort> indices;
  
-@@ -502,6 +1191,13 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
+@@ -502,6 +1192,13 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
  	    indices.push_back (value);
  	}
  
@@ -1385,7 +1407,7 @@ index 470e295..7f17bb9 100644
  	this->updatePuppetPositionBuffer (size);
  
  	glGenBuffers (1, &this->m_puppetTexCoord);
-@@ -518,6 +1214,10 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
+@@ -518,6 +1215,10 @@ bool CImage::loadPuppetMesh (const glm::vec2& size) {
  	    " vertices=", vertexCount, " indices=", this->m_puppetIndexCount
  	);
  
@@ -1396,7 +1418,7 @@ index 470e295..7f17bb9 100644
  	return true;
      } catch (const std::exception& ex) {
  	sLog.error ("Could not load puppet mesh ", *this->getImage ().model->puppet, ": ", ex.what ());
-@@ -533,9 +1233,10 @@ void CImage::updatePuppetPositionBuffer (const glm::vec2& size) {
+@@ -533,9 +1234,10 @@ void CImage::updatePuppetPositionBuffer (const glm::vec2& size) {
      std::vector<GLfloat> positions;
      positions.reserve (this->m_puppetRawPositions.size ());
      for (size_t index = 0; index + 2 < this->m_puppetRawPositions.size (); index += 3) {
@@ -1410,7 +1432,92 @@ index 470e295..7f17bb9 100644
      }
  
      if (this->m_puppetSpacePosition == GL_NONE) {
-@@ -912,7 +1613,7 @@ void CImage::render () {
+@@ -545,6 +1247,31 @@ void CImage::updatePuppetPositionBuffer (const glm::vec2& size) {
+     glBufferData (GL_ARRAY_BUFFER, positions.size () * sizeof (GLfloat), positions.data (), GL_DYNAMIC_DRAW);
+ }
+ 
++void CImage::uploadPuppetScenePositions () const {
++    if (this->m_puppetRawPositions.empty ()) {
++	return;
++    }
++
++    // The layer's quad is centred on (cx, cy) in the same space as m_pos; the mesh hangs off that centre,
++    // upright, scaled like the layer. (The layer-space buffer is drawn upside down into the layer's own
++    // framebuffer, which only the composite pass turns back; here there is no composite.)
++    const float cx = (this->m_pos.x + this->m_pos.z) / 2.0f;
++    const float cy = (this->m_pos.y + this->m_pos.w) / 2.0f;
++    std::vector<GLfloat> positions;
++    positions.reserve (this->m_puppetRawPositions.size ());
++    for (size_t index = 0; index + 2 < this->m_puppetRawPositions.size (); index += 3) {
++	positions.push_back (cx + (this->m_puppetRawPositions[index] - this->m_puppetOffset.x) * this->m_drawScale.x);
++	positions.push_back (cy - (this->m_puppetRawPositions[index + 1] - this->m_puppetOffset.y) * this->m_drawScale.y);
++	positions.push_back (0.0f);
++    }
++
++    if (this->m_puppetScenePosition == GL_NONE) {
++	glGenBuffers (1, &this->m_puppetScenePosition);
++    }
++    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetScenePosition);
++    glBufferData (GL_ARRAY_BUFFER, positions.size () * sizeof (GLfloat), positions.data (), GL_DYNAMIC_DRAW);
++}
++
+ void CImage::setupPuppetGeometryCallback (Effects::CPass* pass) const {
+     pass->setGeometryCallback (
+ 	[this, pass] () {
+@@ -553,7 +1280,12 @@ void CImage::setupPuppetGeometryCallback (Effects::CPass* pass) const {
+ 
+ 	    if (position >= 0) {
+ 		glEnableVertexAttribArray (position);
+-		glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetSpacePosition);
++		if (this->m_puppetDirect) {
++		    this->uploadPuppetScenePositions ();
++		    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetScenePosition);
++		} else {
++		    glBindBuffer (GL_ARRAY_BUFFER, this->m_puppetSpacePosition);
++		}
+ 		glVertexAttribPointer (position, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
+ 	    }
+ 
+@@ -647,6 +1379,10 @@ void CImage::setup () {
+ 	    }
+ 
+ 	    const auto fboProvider = std::make_shared<FBOProvider> (this);
++	    // An effect whose shaders cannot be built is left out and the layer is drawn without it,
++	    // which is far closer to the wallpaper than dropping the whole layer.
++	    const size_t passesBeforeEffect = this->m_passes.size ();
++	    try {
+ 
+ 	    // create all the fbos for this effect
+ 	    for (const auto& fbo : cur->effect->fbos) {
+@@ -717,6 +1453,17 @@ void CImage::setup () {
+ 		    }
+ 		}
+ 	    }
++
++	    } catch (const std::exception& e) {
++		sLog.error (
++		    "Skipping effect ", cur->id, " of object ", this->getId (), " (", this->m_image.name,
++		    "), its shaders could not be built: ", e.what ()
++		);
++		while (this->m_passes.size () > passesBeforeEffect) {
++		    delete this->m_passes.back ();
++		    this->m_passes.pop_back ();
++		}
++	    }
+ 	}
+     }
+ 
+@@ -824,6 +1571,9 @@ void CImage::setupPasses () {
+ 	if (!writesToTarget && this->shouldRenderFinalPass (std::next (cur) == end)) {
+ 	    // TODO: PROPERLY CHECK EFFECT'S VISIBILITY AND TAKE IT INTO ACCOUNT
+ 	    spacePosition = this->getSceneSpacePosition ();
++	    if (isFirstPass && this->m_hasPuppetMesh) {
++		this->m_puppetDirect = true;     // the mesh goes straight onto the scene: see uploadPuppetScenePositions
++	    }
+ 	    drawTo = this->getScene ().getFBO ();
+ 	    projection = &this->m_modelViewProjectionScreen;
+ 	    inverseProjection = &this->m_modelViewProjectionScreenInverse;
+@@ -912,7 +1662,7 @@ void CImage::render () {
  	return;
      }
  
@@ -1419,7 +1526,7 @@ index 470e295..7f17bb9 100644
  	return;
      }
  
-@@ -920,6 +1621,8 @@ void CImage::render () {
+@@ -920,6 +1670,8 @@ void CImage::render () {
  
      // Always update screen transform (handles rotation + parallax dynamically)
      this->updateScreenSpacePosition ();
@@ -1428,7 +1535,39 @@ index 470e295..7f17bb9 100644
  
  #if !NDEBUG
      std::string str = "Image ";
-@@ -1086,6 +1789,10 @@ CImage::ResolvedTransform CImage::updateGeometryBuffers () {
+@@ -935,9 +1687,21 @@ void CImage::render () {
+ #endif /* DEBUG */
+ 
+     auto cur = this->m_passes.begin ();
++    const glm::vec4 baseColor = this->m_image.color->value->getVec4 ();
++    const float layerAlpha = std::max (this->m_image.alpha->value->getFloat (), 0.0f);
+ 
+     for (const auto end = this->m_passes.end (); cur != end; ++cur) {
+-	if (std::next (cur) == end) {
++	const bool last = std::next (cur) == end;
++
++	// A layer's alpha reaches the screen through its last pass. Shaders such as genericimage2 multiply by
++	// g_UserAlpha themselves; the newer ones (genericimage4) rely on g_Color4.a, so without this an image
++	// with alpha 0 (a hidden "driver" layer that only carries attachments) is drawn at full strength.
++	this->m_drawColor4 = baseColor;
++	if (last && layerAlpha < 1.0f && !(*cur)->usesUserAlpha ()) {
++	    this->m_drawColor4.a *= layerAlpha;
++	}
++
++	if (last) {
+ 	    glColorMask (true, true, true, false);
+ 	}
+ 
+@@ -957,7 +1721,7 @@ const float& CImage::getAlpha () const { return this->m_image.alpha->value->getF
+ 
+ const glm::vec3& CImage::getColor () const { return this->m_image.color->value->getVec3 (); }
+ 
+-const glm::vec4& CImage::getColor4 () const { return this->m_image.color->value->getVec4 (); }
++const glm::vec4& CImage::getColor4 () const { return this->m_drawColor4; }
+ 
+ const glm::vec3& CImage::getCompositeColor () const { return this->m_image.color->value->getVec3 (); }
+ 
+@@ -1086,6 +1850,11 @@ CImage::ResolvedTransform CImage::updateGeometryBuffers () {
  	this->updatePuppetPositionBuffer (size);
      }
  
@@ -1436,11 +1575,12 @@ index 470e295..7f17bb9 100644
 +    origin.x += this->m_puppetOffset.x * scale.x;
 +    origin.y += this->m_puppetOffset.y * scale.y;
 +
++    this->m_drawScale = scale;
      this->updateScenePosition (origin, size, scale, sceneWidth, sceneHeight);
      this->uploadGeometryBuffers (size);
      return transform;
 diff --git a/src/WallpaperEngine/Render/Objects/CImage.h b/src/WallpaperEngine/Render/Objects/CImage.h
-index 07eeda2..24f420f 100644
+index 07eeda27..115174d0 100644
 --- a/src/WallpaperEngine/Render/Objects/CImage.h
 +++ b/src/WallpaperEngine/Render/Objects/CImage.h
 @@ -56,7 +56,7 @@ public:
@@ -1519,7 +1659,7 @@ index 07eeda2..24f420f 100644
      void updatePuppetPositionBuffer (const glm::vec2& size);
      void setupPuppetGeometryCallback (Effects::CPass* pass) const;
      ResolvedTransform updateGeometryBuffers ();
-@@ -103,6 +161,21 @@ private:
+@@ -103,6 +161,36 @@ private:
      GLsizei m_puppetIndexCount = 0;
      bool m_hasPuppetMesh = false;
      std::vector<GLfloat> m_puppetRawPositions = {};
@@ -1534,6 +1674,21 @@ index 07eeda2..24f420f 100644
 +	glm::mat4 matrix = glm::mat4 (1.0f);
 +    };
 +    std::vector<PuppetAttachment> m_puppetAttachments = {};
++    /**
++     * The colour (and alpha) handed to g_Color4 for the pass being drawn. The layer's own alpha is
++     * folded in here for the last pass when that pass's shader does not apply it itself.
++     */
++    glm::vec4 m_drawColor4 = { 1.0f, 1.0f, 1.0f, 1.0f };
++    /**
++     * True when a puppet layer's only pass draws straight onto the scene (no effects to go through
++     * its own framebuffer first). The mesh then needs scene-space vertices, not layer-space ones.
++     */
++    bool m_puppetDirect = false;
++    /** Scale this layer was last placed with, used to build scene-space puppet vertices */
++    glm::vec3 m_drawScale = { 1.0f, 1.0f, 1.0f };
++    mutable GLuint m_puppetScenePosition = GL_NONE;
++    /** Uploads the puppet mesh with scene-space positions (see m_puppetDirect) */
++    void uploadPuppetScenePositions () const;
 +    /** Bone transforms in model space for the pose drawn last (rest pose until an animation runs) */
 +    mutable std::vector<glm::mat4> m_puppetBoneWorld = {};
 +    /** How far the mesh is moved inside its layer so it is not clipped; the layer moves back by the same amount */
@@ -1542,7 +1697,7 @@ index 07eeda2..24f420f 100644
      glm::mat4 m_modelViewProjectionScreen = {};
      glm::mat4 m_modelViewProjectionPass = {};
 diff --git a/src/WallpaperEngine/Render/Objects/CParticle.cpp b/src/WallpaperEngine/Render/Objects/CParticle.cpp
-index 444752a..e124060 100644
+index 444752aa..e1240606 100644
 --- a/src/WallpaperEngine/Render/Objects/CParticle.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CParticle.cpp
 @@ -3,6 +3,8 @@
@@ -1673,7 +1828,7 @@ index 444752a..e124060 100644
      m_modelMatrix = glm::translate (m_modelMatrix, m_transformedOrigin);
      this->applyParallaxToModelMatrix ();
 diff --git a/src/WallpaperEngine/Render/Objects/CParticle.h b/src/WallpaperEngine/Render/Objects/CParticle.h
-index d04194a..984b608 100644
+index d04194a5..984b6087 100644
 --- a/src/WallpaperEngine/Render/Objects/CParticle.h
 +++ b/src/WallpaperEngine/Render/Objects/CParticle.h
 @@ -131,6 +131,7 @@ protected:
@@ -1685,7 +1840,7 @@ index d04194a..984b608 100644
      EmitterFunc createSphereEmitter (const ParticleEmitter& emitter);
  
 diff --git a/src/WallpaperEngine/Render/Objects/CText.cpp b/src/WallpaperEngine/Render/Objects/CText.cpp
-index 8368634..6371024 100644
+index 8368634f..63710246 100644
 --- a/src/WallpaperEngine/Render/Objects/CText.cpp
 +++ b/src/WallpaperEngine/Render/Objects/CText.cpp
 @@ -1,5 +1,6 @@
@@ -1902,10 +2057,25 @@ index 8368634..6371024 100644
      const glm::mat4 mvp = getScene ().getCamera ().getProjection () * getScene ().getCamera ().getLookAt () * model;
  
 diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
-index e93c293..a66641e 100644
+index e93c2937..a98ccb0b 100644
 --- a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
 +++ b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
-@@ -857,11 +857,11 @@ void CPass::setupUniforms () {
+@@ -845,6 +845,14 @@ void CPass::setupTextureUniforms () {
+     this->addUniform ("g_Texture0Resolution", &this->m_texture0Resolution);
+ }
+ 
++bool CPass::usesUserAlpha () const {
++    if (this->m_shader == nullptr) {
++	return false;
++    }
++    const auto [vertex, fragment] = this->m_shader->findParameter ("g_UserAlpha");
++    return vertex != nullptr || fragment != nullptr;
++}
++
+ void CPass::setupUniforms () {
+     this->setupTextureUniforms ();
+ 
+@@ -857,11 +865,11 @@ void CPass::setupUniforms () {
      this->addUniform ("g_LightAmbientColor", sceneData.colors.ambient->value->getVec3 ());
      this->addUniform ("g_LightSkylightColor", sceneData.colors.skylight->value->getVec3 ());
      // register variables like brightness and alpha with some default value
@@ -1922,8 +2092,23 @@ index e93c293..a66641e 100644
      if (!this->m_uniforms.contains ("g_CompositeColor")) {
  	this->addUniform ("g_CompositeColor", renderable.getCompositeColor ());
      }
+diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.h b/src/WallpaperEngine/Render/Objects/Effects/CPass.h
+index 4c3ab16b..2d6e7794 100644
+--- a/src/WallpaperEngine/Render/Objects/Effects/CPass.h
++++ b/src/WallpaperEngine/Render/Objects/Effects/CPass.h
+@@ -51,6 +51,10 @@ public:
+     [[nodiscard]] const MaterialPass& getPass () const;
+     [[nodiscard]] std::optional<std::reference_wrapper<std::string>> getTarget () const;
+     [[nodiscard]] Render::Shaders::Shader* getShader () const;
++    /**
++     * @return true if this pass's shader multiplies its output by g_UserAlpha itself
++     */
++    [[nodiscard]] bool usesUserAlpha () const;
+     [[nodiscard]] GLuint getProgramID () const;
+ 
+     // Custom geometry rendering support (for particles, etc.)
 diff --git a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp b/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
-index dd4f4d4..c8a349a 100644
+index dd4f4d45..c8a349a5 100644
 --- a/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
 +++ b/src/WallpaperEngine/Render/Shaders/GLSLContext.cpp
 @@ -1,4 +1,10 @@
@@ -2028,7 +2213,7 @@ index dd4f4d4..c8a349a 100644
  std::unique_ptr<GLSLContext> GLSLContext::sInstance = nullptr;
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
-index fcc03fc..3ec8598 100644
+index fcc03fcd..d76419b4 100644
 --- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
 +++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
 @@ -3,6 +3,7 @@
@@ -2094,7 +2279,7 @@ index fcc03fc..3ec8598 100644
      } else if (type == "sampler2D" || type == "sampler2DComparison") {
  	// samplers can have special requirements, check what sampler we're working with and create definitions
  	// if needed
-@@ -645,6 +661,79 @@ void ShaderUnit::linkToUnit (const ShaderUnit* unit) { this->m_link = unit; }
+@@ -645,6 +661,146 @@ void ShaderUnit::linkToUnit (const ShaderUnit* unit) { this->m_link = unit; }
  
  const ShaderUnit* ShaderUnit::getLinkedUnit () const { return this->m_link; }
  
@@ -2138,6 +2323,9 @@ index fcc03fc..3ec8598 100644
 +    static const std::regex globalConst (
 +	R"(^([ \t]*)const[ \t]+(?:float|int|vec[234]|float[234])[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*([^;]*\b[ug]_[A-Za-z0-9_]+[^;]*);(.*)$)"
 +    );
++    static const std::regex localConst (R"(^([ \t]*)const[ \t]+(?=(?:float|int|bool|vec[234]|ivec[234]|mat[234]|float[234])\b))");
++    static const std::regex conditional (R"(^[ \t]*#[ \t]*(ifdef|ifndef|if|elif|else|endif)\b)");
++    int conditionals = 0;
 +    std::string result;
 +    result.reserve (source.size ());
 +    int depth = 0;
@@ -2151,6 +2339,26 @@ index fcc03fc..3ec8598 100644
 +	std::smatch match;
 +	if (depth == 0 && std::regex_match (line, match, globalConst)) {
 +	    line = match[1].str () + "#define " + match[2].str () + " (" + match[3].str () + ")" + match[4].str ();
++	} else if (depth > 0 && std::regex_search (line, match, localConst)) {
++	    // 5. "const" locals may be initialised from anything in HLSL; GLSL wants a constant expression
++	    line = match[1].str () + line.substr (static_cast<size_t> (match.length (0)));
++	}
++	// 6. conditionals that do not balance: HLSL's preprocessor lets a stray #endif pass
++	if (std::regex_search (line, match, conditional)) {
++	    const std::string keyword = match[1].str ();
++	    if (keyword == "endif") {
++		if (conditionals == 0) {
++		    line = "// " + line;
++		} else {
++		    conditionals--;
++		}
++	    } else if (keyword == "else" || keyword == "elif") {
++		if (conditionals == 0) {
++		    line = "// " + line;
++		}
++	    } else {
++		conditionals++;
++	    }
 +	}
 +	const size_t comment = line.find ("//");
 +	for (size_t index = 0; index < line.size () && index < comment; index++) {
@@ -2166,27 +2374,76 @@ index fcc03fc..3ec8598 100644
 +	}
 +	start = end + 1;
 +    }
++    for (; conditionals > 0; conditionals--) {
++	result += "\n#endif";
++    }
 +
 +    return result;
++}
++
++/**
++ * HLSL lets a pixel shader change its inputs, GLSL does not. Inputs that the shader writes to (or
++ * hands to a function, which may write to them) get a writable copy that the rest of the code uses.
++ */
++std::string makeInputsWritable (std::string source) {
++    static const std::regex declaration (
++	R"((^|\n)([ \t]*varying[ \t]+(float|vec[234]|float[234])[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*;[^\n]*))"
++    );
++    static const std::regex mainStart (R"(\bvoid[ \t\n]+main[ \t\n]*\([^)]*\)[ \t\n]*\{)");
++    const bool hasOutParameters = std::regex_search (source, std::regex (R"(\b(?:out|inout)[ \t]+(?:float|int|vec[234]|float[234])\b)"));
++
++    std::string copies;
++    std::smatch match;
++    size_t offset = 0;
++    while (std::regex_search (source.cbegin () + static_cast<std::ptrdiff_t> (offset), source.cend (), match, declaration)) {
++	const std::string type = match[3].str ();
++	const std::string name = match[4].str ();
++	const size_t end = offset + static_cast<size_t> (match.position (0) + match.length (0));
++	const std::string rest = source.substr (end);
++	const bool written = std::regex_search (
++	    rest, std::regex ("\\b" + name + R"(\b[ \t]*(?:\.[xyzwrgba]+[ \t]*)?(?:[-+*/]?=(?!=)|\+\+|--))")
++	);
++	const bool passed = hasOutParameters
++	    && std::regex_search (rest, std::regex (R"([(,][ \t]*)" + name + R"([ \t]*[,)])"));
++	if (!written && !passed) {
++	    offset = end;
++	    continue;
++	}
++	const std::string copy = "_lwpe_w_" + name;
++	const std::string added = "\n" + type + " " + copy + ";\n" + type + " _lwpe_in_" + name + " () { return " + name
++	    + "; }\n#define " + name + " " + copy + "\n#define _LWPE_HAS_" + name + " 1";
++	source.insert (end, added);
++	copies += "\n#ifdef _LWPE_HAS_" + name + "\n" + copy + " = _lwpe_in_" + name + " ();\n#endif";
++	offset = end + added.size ();
++    }
++    if (!copies.empty () && std::regex_search (source, match, mainStart)) {
++	source.insert (static_cast<size_t> (match.position (0) + match.length (0)), copies + "\n");
++    }
++    return source;
 +}
 +} // namespace
 +
  const std::string& ShaderUnit::compile () {
      if (!this->m_final.empty ()) {
  	return this->m_final;
-@@ -715,7 +804,9 @@ const std::string& ShaderUnit::compile () {
+@@ -714,8 +870,13 @@ const std::string& ShaderUnit::compile () {
+     }
  
      // this should be the rest of the shader
-     this->m_final
+-    this->m_final
 -	+= this->applyFragmentTexCoordCompatibility (this->applyLinkedVaryingCompatibility (this->m_preprocessed));
-+	+= relaxShaderSource (
-+	    this->applyFragmentTexCoordCompatibility (this->applyLinkedVaryingCompatibility (this->m_preprocessed))
-+	);
++    std::string body = relaxShaderSource (
++	this->applyFragmentTexCoordCompatibility (this->applyLinkedVaryingCompatibility (this->m_preprocessed))
++    );
++    if (this->m_type == GLSLContext::UnitType_Fragment) {
++	body = makeInputsWritable (std::move (body));
++    }
++    this->m_final += body;
  
      // the pass itself handles shader compilation, the unit doesn't have enough information for this step
      return this->m_final;
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
-index ab63d78..2a5a9f4 100644
+index ab63d78e..fb3fcb8d 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
 @@ -1,3 +1,4 @@
@@ -2194,7 +2451,28 @@ index ab63d78..2a5a9f4 100644
  #include "WallpaperEngine/Render/Objects/CImage.h"
  #include "WallpaperEngine/Render/Objects/CParticle.h"
  #include "WallpaperEngine/Render/Objects/CSound.h"
-@@ -320,6 +321,9 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
+@@ -6,6 +7,7 @@
+ #include "WallpaperEngine/Render/WallpaperState.h"
+ 
+ #include "CScene.h"
++#include "WallpaperEngine/Scripting/ScriptableObject.h"
+ #include "WallpaperEngine/Logging/Log.h"
+ 
+ #include "WallpaperEngine/Data/Model/Wallpaper.h"
+@@ -249,8 +251,10 @@ Render::CObject* CScene::dispatchObjectType (const Object& object) {
+ 
+ 	renderObject = new Objects::CParticle (*this, particleData);
+     } else {
+-	sLog.error ("Unknown object type, creating placeholder, empty object: ", object.id);
+-	renderObject = new CObject (*this, object);
++	// Groups and other objects without a picture of their own. They still take part in scripts:
++	// their position can be scripted, and their children ask for them with getParent ().
++	sLog.debug ("Object without a renderer, kept as a group: ", object.id);
++	renderObject = new Scripting::ScriptableObject (*this, object);
+     }
+ 
+     try {
+@@ -320,6 +324,9 @@ void CScene::renderFrame (const glm::ivec4& viewport) {
  	    = glm::mix (this->m_parallaxDisplacement, (centeredMouse * amount) * influence, delay);
      }
  
@@ -2205,7 +2483,7 @@ index ab63d78..2a5a9f4 100644
      this->getScriptEngine ().tick ();
  
 diff --git a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
-index d174953..e22795a 100644
+index d1749535..e22795ae 100644
 --- a/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 +++ b/src/WallpaperEngine/Render/Wallpapers/CWeb.cpp
 @@ -54,6 +54,9 @@ void CWeb::setSize (const int width, const int height) {
@@ -2218,8 +2496,664 @@ index d174953..e22795a 100644
  }
  
  void CWeb::renderFrame (const glm::ivec4& viewport) {
+diff --git a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
+index ced542bd..5ce2067a 100644
+--- a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
++++ b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
+@@ -1,9 +1,11 @@
+ #include "ScriptableObjectAdapter.h"
+ 
++#include <string_view>
+ #include <utility>
+ 
+ #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
+ #include "WallpaperEngine/Scripting/ScriptEngine.h"
++#include "WallpaperEngine/Render/Wallpapers/CScene.h"
+ #include "WallpaperEngine/Scripting/ScriptableObject.h"
+ 
+ using namespace WallpaperEngine::Data::Model;
+@@ -20,6 +22,34 @@ struct OpaqueScriptableObjectAdapter {
+ 
+ void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val);
+ 
++/** thisLayer.getParent (): the layer this one hangs from, or null */
++JSValue scriptableobject_get_parent (
++    JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* data
++) {
++    JSClassID classId = 0;
++    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (data[0], &classId));
++
++    if (!container || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
++	return JS_NULL;
++    }
++
++    const auto& parentId = container->object.getObject ().parent;
++    if (!parentId.has_value ()) {
++	return JS_NULL;
++    }
++
++    const auto* parent = container->object.getScene ().getObject (*parentId);
++    if (parent == nullptr || !parent->is<WallpaperEngine::Scripting::ScriptableObject> ()) {
++	return JS_NULL;
++    }
++
++    return container->adapter.instantiate (
++	const_cast<WallpaperEngine::Scripting::ScriptableObject&> (
++	    *parent->as<WallpaperEngine::Scripting::ScriptableObject> ()
++	)
++    );
++}
++
+ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver) {
+     JSClassID classId = 0;
+ 
+@@ -37,14 +67,43 @@ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSA
+ 
+     ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
+ 
+-    try {
+-	// find the property inside, otherwise return undefined
+-	auto& property = container->object.getProperty (name);
++    const std::string_view key (name);
++    if (key == "name") {
++	return JS_NewString (ctx, container->object.getObject ().name.c_str ());
++    }
++    if (key == "id") {
++	return JS_NewInt32 (ctx, container->object.getId ());
++    }
++    if (key == "getParent") {
++	// a function bound to this layer
++	JSValue self = JS_DupValue (ctx, obj_val);
++	JSValue function = JS_NewCFunctionData (ctx, scriptableobject_get_parent, 0, 0, 1, &self);
++	JS_FreeValue (ctx, self);
++	return function;
++    }
+ 
+-	return container->adapter.getEngine ().dynamicToJs (property);
+-    } catch (const std::exception& e) {
+-	return JS_UNDEFINED;
++    // find the property inside, otherwise return undefined
++    const auto& properties = container->object.getProperties ();
++    const auto it = properties.find (name);
++    if (it == properties.end ()) {
++	// methods without a counterpart here get a stand-in from builtins.js
++	JSValue global = JS_GetGlobalObject (ctx);
++	JSValue lookup = JS_GetPropertyStr (ctx, global, "__lwpeLayerMethod");
++	JSValue result = JS_UNDEFINED;
++	if (JS_IsFunction (ctx, lookup)) {
++	    JSValue argument = JS_NewString (ctx, name);
++	    result = JS_Call (ctx, lookup, JS_UNDEFINED, 1, &argument);
++	    JS_FreeValue (ctx, argument);
++	    if (JS_IsException (result)) {
++		JS_FreeValue (ctx, JS_GetException (ctx));
++		result = JS_UNDEFINED;
++	    }
++	}
++	JS_FreeValue (ctx, lookup);
++	JS_FreeValue (ctx, global);
++	return result;
+     }
++    return container->adapter.getEngine ().dynamicToJs (it->second.value);
+ }
+ 
+ int scriptableobject_property_set (
+@@ -64,11 +123,26 @@ int scriptableobject_property_set (
+ 	return -1;
+     }
+ 
+-    return 0;
++    ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
++
++    // Known properties take the value. Anything else is accepted and dropped: answering "no" here
++    // makes a strict-mode script throw on a line that only sets something we do not draw.
++    const auto& properties = container->object.getProperties ();
++    const auto it = properties.find (name);
++    if (it != properties.end ()) {
++	try {
++	    container->adapter.getEngine ().jsToDynamic (val, it->second.value);
++	} catch (const std::exception&) { }
++    }
++
++    return 1;
+ }
+ 
+ ScriptableObjectAdapter::ScriptableObjectAdapter (ScriptEngine& engine, std::string name) :
+     ObjectAdapter (engine), m_exoticMethods (), m_name (std::move (name)) {
++    // without these the layer object has no properties at all as far as scripts can tell
++    this->m_exoticMethods.get_property = scriptableobject_property_get;
++    this->m_exoticMethods.set_property = scriptableobject_property_set;
+     this->registerType (
+ 	{
+ 	    .class_name = m_name.c_str (),
+diff --git a/src/WallpaperEngine/Scripting/ConsoleObject.cpp b/src/WallpaperEngine/Scripting/ConsoleObject.cpp
+index bdb22341..a8b134fc 100644
+--- a/src/WallpaperEngine/Scripting/ConsoleObject.cpp
++++ b/src/WallpaperEngine/Scripting/ConsoleObject.cpp
+@@ -58,11 +58,11 @@ ConsoleObject::ConsoleObject (ScriptEngine& engine, Render::Wallpapers::CScene&
+     JS_SetOpaque (this->m_instance, this);
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "log",
+-	JS_NewCFunction (this->m_engine.getContext (), console_log, "log", 1), JS_PROP_ENUMERABLE
++	JS_NewCFunction (this->m_engine.getContext (), console_log, "log", 1), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "error",
+-	JS_NewCFunction (this->m_engine.getContext (), console_error, "error", 1), JS_PROP_ENUMERABLE
++	JS_NewCFunction (this->m_engine.getContext (), console_error, "error", 1), JS_PROP_C_W_E
+     );
+ }
+ 
+diff --git a/src/WallpaperEngine/Scripting/EngineObject.cpp b/src/WallpaperEngine/Scripting/EngineObject.cpp
+index b8399fa5..95572384 100644
+--- a/src/WallpaperEngine/Scripting/EngineObject.cpp
++++ b/src/WallpaperEngine/Scripting/EngineObject.cpp
+@@ -176,14 +176,14 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "setInterval",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic, this->m_instanceId
++	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic_magic, this->m_instanceId
+ 	),
+ 	JS_PROP_ENUMERABLE
+     );
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "setTimeout",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic, this->m_instanceId
++	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic_magic, this->m_instanceId
+ 	),
+ 	JS_PROP_ENUMERABLE
+     );
+diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.cpp b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
+index b4ff0489..f4008801 100644
+--- a/src/WallpaperEngine/Scripting/ScriptEngine.cpp
++++ b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
+@@ -126,6 +126,7 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+ 
+     if (tag == JS_TAG_BOOL) {
+ 	source.update (static_cast<bool> (JS_VALUE_GET_BOOL (val)), DynamicValue::UpdateSource::Script);
++	return;
+     }
+ 
+     if (JS_TAG_IS_FLOAT64 (tag)) {
+@@ -154,7 +155,8 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+ 	});
+ 
+ 	if (!JS_IsNumber (x) || !JS_IsNumber (y)) {
+-	    sLog.exception ("Vector's x and y components must be numbers");
++	    // not a vector (an array, a colour object, ...): leave the value as it is
++	    return;
+ 	}
+ 
+ 	double xVal = 0.0f, yVal = 0.0f, zVal = 0.0f, wVal = 0.0f;
+@@ -167,15 +169,20 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+ 	    return;
+ 	}
+ 
++	JS_ToFloat64 (ctx, &zVal, z);
++
+ 	if (!JS_IsNumber (w)) {
+ 	    source.update (glm::vec3 (xVal, yVal, zVal), DynamicValue::UpdateSource::Script);
+ 	    return;
+ 	}
+ 
++	JS_ToFloat64 (ctx, &wVal, w);
+ 	source.update (glm::vec4 (xVal, yVal, zVal, wVal), DynamicValue::UpdateSource::Script);
+     }
+ }
+ 
++static void logJSException (JSContext* ctx, const char* context);
++
+ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& mediaSource) :
+     m_scene (scene), m_mediaSource (mediaSource) {
+     this->m_unregisterMediaUpdateCallback
+@@ -232,20 +239,53 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+     this->installBuiltins ();
+     // add engine to the global
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "engine", this->m_engineObject->getInstance (), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "engine", this->m_engineObject->getInstance (), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "input", this->m_inputObject->getInstance (), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "input", this->m_inputObject->getInstance (), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "thisScene", this->m_sceneObject->getInstance (), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "thisScene", this->m_sceneObject->getInstance (), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "console", this->m_consoleObject->getInstance (), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "console", this->m_consoleObject->getInstance (), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_C_W_E
+     );
++
++}
++
++void ScriptEngine::installEngineExtras () {
++    if (this->m_engineExtrasInstalled) {
++	return;
++    }
++    this->m_engineExtrasInstalled = true;
++    // the scene knows its size only once its camera exists, which is after this engine is created
++    const auto& scene = this->m_scene;
++
++    // Parts of the "engine" object that scripts commonly read and that have a fixed answer here
++    const std::string extras = "(function () {\n"
++	"  const e = globalThis.engine; if (!e) return;\n"
++	"  const add = (name, value) => { try { if (!(name in e)) e[name] = value; } catch (_) {} };\n"
++	"  const size = (w, h) => (typeof Vec2 === 'function' ? new Vec2 (w, h) : { x: w, y: h });\n"
++	"  add ('canvasSize', size (" + std::to_string (scene.getWidth ()) + ", " + std::to_string (scene.getHeight ()) + "));\n"
++	"  add ('screenResolution', size (" + std::to_string (scene.getWidth ()) + ", " + std::to_string (scene.getHeight ()) + "));\n"
++	"  add ('userProperties', {});\n"
++	"  add ('isDesktopDevice', () => true); add ('isMobileDevice', () => false);\n"
++	"  add ('isTabletDevice', () => false); add ('isWallpaper', () => true);\n"
++	"  add ('isScreensaver', () => false); add ('isRunningInEditor', () => false);\n"
++	"  add ('isPortrait', () => e.canvasSize.y > e.canvasSize.x);\n"
++	"  add ('isLandscape', () => e.canvasSize.y <= e.canvasSize.x);\n"
++	"  add ('AUDIO_RESOLUTION_16', 16); add ('AUDIO_RESOLUTION_32', 32); add ('AUDIO_RESOLUTION_64', 64);\n"
++	"  add ('registerAudioBuffers', (n) => { n = n || 64; return { left: new Float32Array (n),"
++	" right: new Float32Array (n), average: new Float32Array (n) }; });\n"
++	"})();\n";
++    JSValue extrasResult = JS_Eval (this->m_context, extras.c_str (), extras.size (), "<engine-extras>", JS_EVAL_TYPE_GLOBAL);
++    if (JS_IsException (extrasResult)) {
++	logJSException (this->m_context, "engine-extras");
++    }
++    JS_FreeValue (this->m_context, extrasResult);
+ }
+ 
+ ScriptEngine::~ScriptEngine () {
+@@ -254,6 +294,7 @@ ScriptEngine::~ScriptEngine () {
+ 
+     for (const auto& module : this->m_scriptModules | std::views::values) {
+ 	JS_FreeValue (this->m_context, module.module);
++	JS_FreeValue (this->m_context, module.layer);
+     }
+ 
+     JS_FreeValue (this->m_context, this->m_globalThis);
+@@ -280,6 +321,55 @@ ScriptEngine::~ScriptEngine () {
+ }
+ 
+ /// Helper to check for and log JS exceptions
++namespace {
++/** The numbers a value holds right now, to put back when a script leaves it unusable */
++glm::vec4 numericSnapshot (const DynamicValue& value) {
++    switch (value.getType ()) {
++	case DynamicValue::Float:
++	    return glm::vec4 (value.getFloat ());
++	case DynamicValue::Vec2:
++	    return glm::vec4 (value.getVec2 (), 0.0f, 0.0f);
++	case DynamicValue::Vec3:
++	    return glm::vec4 (value.getVec3 (), 0.0f);
++	case DynamicValue::Vec4:
++	    return value.getVec4 ();
++	default:
++	    return glm::vec4 (0.0f);
++    }
++}
++
++/**
++ * Scripts that read something this engine does not provide end up with NaN or infinity, which makes
++ * the layer disappear for good. Such a result is dropped and the previous value kept.
++ */
++bool restoreIfNotFinite (DynamicValue& value, DynamicValue::UnderlyingType type, const glm::vec4& before) {
++    if (value.getType () != type) {
++	return false;
++    }
++    const glm::vec4 now = numericSnapshot (value);
++    if (std::isfinite (now.x) && std::isfinite (now.y) && std::isfinite (now.z) && std::isfinite (now.w)) {
++	return false;
++    }
++    switch (type) {
++	case DynamicValue::Float:
++	    value.update (before.x, DynamicValue::UpdateSource::Script);
++	    break;
++	case DynamicValue::Vec2:
++	    value.update (glm::vec2 (before), DynamicValue::UpdateSource::Script);
++	    break;
++	case DynamicValue::Vec3:
++	    value.update (glm::vec3 (before), DynamicValue::UpdateSource::Script);
++	    break;
++	case DynamicValue::Vec4:
++	    value.update (before, DynamicValue::UpdateSource::Script);
++	    break;
++	default:
++	    break;
++    }
++    return true;
++}
++} // namespace
++
+ static void logJSException (JSContext* ctx, const char* context) {
+     JSValue exc = JS_GetException (ctx);
+     if (!JS_IsNull (exc) && !JS_IsUndefined (exc)) {
+@@ -578,40 +668,117 @@ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentVal
+ 	return;
+     }
+ 
+-    // load the script and store it
+-    JSValue module = JS_Eval (this->m_context, source->c_str (), source->size (), key.c_str (), JS_EVAL_TYPE_MODULE);
++    this->installEngineExtras ();
++
++    // The layer has to be in place before the script's top-level code runs
++    JSValue layer = this->m_adapters.object->instantiate (object);
++    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, layer));
++    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisObject", JS_DupValue (this->m_context, layer));
+ 
+     auto inserted = this->m_scriptModules.emplace (
+ 	key,
+ 	LoadedModule {
+ 	    .value = currentValue,
+-	    .module = module,
++	    .module = JS_UNDEFINED,
++	    .layer = layer,
+ 	}
+     );
+ 
+     if (!inserted.second) {
++	JS_FreeValue (this->m_context, layer);
+ 	return;
+     }
+ 
+-    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", this->m_adapters.object->instantiate (object));
+-
+-    // script properties do not need update as they're connected directly to the source data
++    // createScriptProperties() in the script's top-level code looks at the running module
+     this->m_runningModule = &inserted.first->second;
+ 
+-    // check if there's an update method and run it
+-    JSValue args[] = { this->dynamicToJs (currentValue) };
+-    JSValue result = this->call (module, 1, args, "update");
++    // Compile first and evaluate after: evaluating a module directly hands back a promise, not the
++    // module, and the script's update function could never be found.
++    JSValue module = JS_UNDEFINED;
++    JSValue compiled = JS_Eval (
++	this->m_context, source->c_str (), source->size (), key.c_str (),
++	JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY
++    );
++    if (JS_IsException (compiled)) {
++	logJSException (this->m_context, key.c_str ());
++    } else {
++	auto* definition = static_cast<JSModuleDef*> (JS_VALUE_GET_PTR (compiled));
++	JSValue evaluated = JS_EvalFunction (this->m_context, compiled);
++	if (JS_IsException (evaluated)) {
++	    logJSException (this->m_context, key.c_str ());
++	} else {
++	    // an error in the script's top-level code arrives as a rejected promise
++	    if (JS_IsPromise (evaluated) && JS_PromiseState (this->m_context, evaluated) == JS_PROMISE_REJECTED) {
++		JSValue reason = JS_PromiseResult (this->m_context, evaluated);
++		const char* text = JS_ToCString (this->m_context, reason);
++		sLog.error ("ScriptEngine [", key, "]: could not start: ", text != nullptr ? text : "unknown error");
++		JS_FreeCString (this->m_context, text);
++		JS_FreeValue (this->m_context, reason);
++		inserted.first->second.reported = true;
++	    }
++	    module = JS_GetModuleNamespace (this->m_context, definition);
++	    if (JS_IsException (module)) {
++		logJSException (this->m_context, key.c_str ());
++		module = JS_UNDEFINED;
++	    }
++	}
++	JS_FreeValue (this->m_context, evaluated);
++    }
++    inserted.first->second.module = module;
++
++    // "init" runs once, "update" on every frame; both may hand back a new value
++    for (const char* entry : { "init", "update" }) {
++	const auto typeBefore = currentValue.getType ();
++	const glm::vec4 before = numericSnapshot (currentValue);
++	JSValue args[] = { this->scriptArgument (key, currentValue) };
++	JSValue result = this->call (module, 1, args, entry);
+ 
+-    ScopeGuard guard2 ([this, args, result] () {
++	if (JS_IsException (result)) {
++	    logJSException (this->m_context, key.c_str ());
++	    inserted.first->second.reported = true;
++	} else {
++	    jsToDynamicValue (this->m_context, result, currentValue);
++	}
++	restoreIfNotFinite (currentValue, typeBefore, before);
+ 	JS_FreeValue (this->m_context, result);
+ 	JS_FreeValue (this->m_context, args[0]);
+-    });
++    }
++
++    // Layers that only show while music plays (album covers, track titles) wait for a playback
++    // event to hide themselves. Nothing is known to be playing yet, so tell them so.
++    JSValue stopped = JS_NewObject (this->m_context);
++    JS_SetPropertyStr (this->m_context, stopped, "state", JS_NewInt32 (this->m_context, 0));
++    JSValue answer = this->call (module, 1, &stopped, "mediaPlaybackChanged");
++    if (JS_IsException (answer)) {
++	JS_FreeValue (this->m_context, JS_GetException (this->m_context));
++    }
++    JS_FreeValue (this->m_context, answer);
++    JS_FreeValue (this->m_context, stopped);
++}
+ 
++JSValue ScriptEngine::scriptArgument (const std::string& key, DynamicValue& value) const {
++    if (value.getType () != DynamicValue::Null) {
++	return this->dynamicToJs (value);
++    }
++    // A position, size or rotation the scene file leaves out still reaches the script as a vector
++    std::string source;
++    if (key.starts_with ("origin_") || key.starts_with ("angles_")) {
++	source = "new Vec3 (0, 0, 0)";
++    } else if (key.starts_with ("scale_")) {
++	source = "new Vec3 (1, 1, 1)";
++    } else {
++	return JS_NULL;
++    }
++    JSValue result = JS_Eval (this->m_context, source.c_str (), source.size (), "<argument>", JS_EVAL_TYPE_GLOBAL);
+     if (JS_IsException (result)) {
+-	return;
++	JS_FreeValue (this->m_context, JS_GetException (this->m_context));
++	return JS_NULL;
+     }
++    return result;
++}
+ 
+-    jsToDynamicValue (this->m_context, result, currentValue);
++void ScriptEngine::jsToDynamic (JSValue value, DynamicValue& target) const {
++    jsToDynamicValue (this->m_context, value, target);
+ }
+ 
+ void ScriptEngine::tick () {
+@@ -621,10 +788,14 @@ void ScriptEngine::tick () {
+     // run any pending notifications
+ 
+     // run all update methods
+-    for (auto& module : this->m_scriptModules | std::views::values) {
++    for (auto& [key, module] : this->m_scriptModules) {
+ 	this->m_runningModule = &module;
++	JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module.layer));
++	JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisObject", JS_DupValue (this->m_context, module.layer));
+ 
+-	JSValue args[] = { this->dynamicToJs (module.value) };
++	const auto typeBefore = module.value.getType ();
++	const glm::vec4 before = numericSnapshot (module.value);
++	JSValue args[] = { this->scriptArgument (key, module.value) };
+ 	JSValue result = this->call (module.module, 1, args, "update");
+ 	ScopeGuard guard ([result, args, this] () {
+ 	    JS_FreeValue (this->m_context, result);
+@@ -632,10 +803,19 @@ void ScriptEngine::tick () {
+ 	});
+ 
+ 	if (JS_IsException (result)) {
++	    if (!module.reported) {
++		// once per script: a failing script fails again on every frame
++		module.reported = true;
++		logJSException (this->m_context, key.c_str ());
++	    } else {
++		JS_FreeValue (this->m_context, JS_GetException (this->m_context));
++	    }
++	    restoreIfNotFinite (module.value, typeBefore, before);
+ 	    continue;
+ 	}
+ 
+ 	jsToDynamicValue (this->m_context, result, module.value);
++	restoreIfNotFinite (module.value, typeBefore, before);
+     }
+ }
+ 
+diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.h b/src/WallpaperEngine/Scripting/ScriptEngine.h
+index 8fba5b7f..b597605a 100644
+--- a/src/WallpaperEngine/Scripting/ScriptEngine.h
++++ b/src/WallpaperEngine/Scripting/ScriptEngine.h
+@@ -47,6 +47,10 @@ public:
+     struct LoadedModule {
+ 	DynamicValue& value;
+ 	JSValue module;
++	/** the layer the script belongs to, what it sees as thisLayer */
++	JSValue layer;
++	/** an exception of this script was already written to the log */
++	bool reported = false;
+     };
+     struct JSObjectAdapters {
+ 	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
+@@ -65,6 +69,10 @@ public:
+     JSValue getGlobalThis () const { return m_globalThis; }
+     LoadedModule* getRunningModule () const { return m_runningModule; }
+     JSValue dynamicToJs (DynamicValue& value) const;
++    /** Writes a script value into a dynamic value, the opposite of dynamicToJs */
++    void jsToDynamic (JSValue value, DynamicValue& target) const;
++    /** What a script's update function receives for the given value */
++    JSValue scriptArgument (const std::string& key, DynamicValue& value) const;
+ 
+     /**
+      * Evaluate a WallpaperEngine script's update() function.
+@@ -143,6 +151,10 @@ private:
+ 
+     void installBuiltins ();
+ 
++    void installEngineExtras ();
++
++    bool m_engineExtrasInstalled = false;
++
+     void notifyMediaUpdate (const Media::MediaSource::MediaInfo& media);
+ 
+     // Installs globalThis.__layers and related helpers. Called lazily.
+diff --git a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
+index f25e7882..71f4eef1 100644
+--- a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
++++ b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
+@@ -169,10 +169,10 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_engine.getGlobalThis (), "createScriptProperties",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), scriptpropertiescreator_create, "createScriptProperties", 0, JS_CFUNC_generic,
+-	    m_instanceId
++	    this->m_engine.getContext (), scriptpropertiescreator_create, "createScriptProperties", 0,
++	    JS_CFUNC_generic_magic, m_instanceId
+ 	),
+-	JS_PROP_ENUMERABLE
++	JS_PROP_C_W_E
+     );
+ 
+     JS_SetClassProto (this->m_engine.getContext (), this->m_propertiesClassId, this->m_propertiesPrototype);
+diff --git a/src/WallpaperEngine/Scripting/resources/builtins.js b/src/WallpaperEngine/Scripting/resources/builtins.js
+index fa05f401..852463a6 100644
+--- a/src/WallpaperEngine/Scripting/resources/builtins.js
++++ b/src/WallpaperEngine/Scripting/resources/builtins.js
+@@ -14,3 +14,94 @@ globalThis.MediaPlaybackEvent = globalThis.MediaPlaybackEvent || {
+   PLAYBACK_PLAYING: 1,
+   PLAYBACK_PAUSED: 2
+ };
++// Vec2, Vec3 and Vec4 as scripts create them with "new". Values handed back to the engine only
++// need their x, y, z and w fields.
++(function () {
++  const make = (name, keys) => {
++    if (typeof globalThis[name] === 'function') return;
++    const n = keys.length;
++    const C = function (...a) {
++      if (a.length === 1 && a[0] !== null && typeof a[0] === 'object') {
++        for (const k of keys) this[k] = Number(a[0][k]) || 0;
++      } else if (a.length === 1 && typeof a[0] === 'string') {
++        const p = a[0].trim().split(/[\s,]+/).map(Number);
++        keys.forEach((k, i) => { this[k] = p[i] || 0; });
++      } else if (a.length === 1) {
++        for (const k of keys) this[k] = Number(a[0]) || 0;
++      } else {
++        keys.forEach((k, i) => { this[k] = Number(a[i]) || 0; });
++      }
++    };
++    const other = (v) => (typeof v === 'number' ? new C(v) : (v || new C(0)));
++    const map2 = (f) => function (v) { const o = other(v), r = new C(0); for (const k of keys) r[k] = f(this[k], Number(o[k]) || 0); return r; };
++    const P = C.prototype;
++    P.add = map2((a, b) => a + b);
++    P.subtract = map2((a, b) => a - b);
++    P.multiply = map2((a, b) => a * b);
++    P.divide = map2((a, b) => a / b);
++    P.min = map2(Math.min);
++    P.max = map2(Math.max);
++    P.dot = function (v) { let s = 0; for (const k of keys) s += this[k] * (Number(v[k]) || 0); return s; };
++    P.lengthSqr = function () { return this.dot(this); };
++    P.length = function () { return Math.sqrt(this.dot(this)); };
++    P.normalize = function () { const l = this.length(); return l > 0 ? this.divide(l) : new C(0); };
++    P.copy = function () { return new C(this); };
++    P.mix = function (v, t) { const r = new C(0); for (const k of keys) r[k] = this[k] + ((Number(v[k]) || 0) - this[k]) * t; return r; };
++    P.equals = function (v) { return !!v && keys.every((k) => this[k] === v[k]); };
++    P.abs = function () { const r = new C(0); for (const k of keys) r[k] = Math.abs(this[k]); return r; };
++    P.toString = function () { return keys.map((k) => this[k]).join(' '); };
++    if (n === 3) {
++      P.cross = function (v) { return new C(this.y * v.z - this.z * v.y, this.z * v.x - this.x * v.z, this.x * v.y - this.y * v.x); };
++      for (const [alias, k] of [['r', 'x'], ['g', 'y'], ['b', 'z']]) {
++        Object.defineProperty(P, alias, { get() { return this[k]; }, set(v) { this[k] = v; } });
++      }
++    }
++    globalThis[name] = C;
++  };
++  make('Vec2', ['x', 'y']);
++  make('Vec3', ['x', 'y', 'z']);
++  make('Vec4', ['x', 'y', 'z', 'w']);
++})();
++// Script properties: the values set in the scene win, the defaults the script declares fill the rest.
++(function () {
++  const native = globalThis.createScriptProperties;
++  if (typeof native !== 'function') return;
++  globalThis.createScriptProperties = function () {
++    const defaults = Object.create(null);
++    const builder = {};
++    const add = (def) => { if (def && def.name !== undefined) defaults[def.name] = def.value; return builder; };
++    for (const n of ['addSlider', 'addCheckbox', 'addText', 'addCombo', 'addColor', 'addFile', 'addDirectory']) builder[n] = add;
++    builder.finish = () => {
++      let values;
++      try { values = native().finish(); } catch (e) { values = undefined; }
++      return new Proxy(defaults, {
++        get(target, key) {
++          if (typeof key === 'string' && values) {
++            const v = values[key];
++            if (v !== undefined && v !== null) return v;
++          }
++          return target[key];
++        },
++        set(target, key, value) { target[key] = value; return true; }
++      });
++    };
++    return builder;
++  };
++})();
++// Layer methods this engine has no counterpart for. Scripts call them on the way to something
++// else; a harmless answer lets the rest of the script run.
++globalThis.__lwpeLayerMethod = (function () {
++  const animation = () => ({
++    rate: 1, blend: 1, visible: true, name: '', fps: 30, frameCount: 1, duration: 1,
++    play() {}, stop() {}, pause() {}, join() {}, isPlaying() { return true; },
++    getFrame() { return 0; }, setFrame() {}, getFrameCount() { return 1; }
++  });
++  const table = {
++    getTextureAnimation: animation, getAnimation: animation, getAnimationLayer: animation,
++    getVideoTexture: animation,
++    getAnimationLayerCount: () => 0,
++    getEffect: (name) => ({ name: String(name), visible: true }),
++    play() {}, pause() {}, stop() {}, isPlaying: () => true
++  };
++  return (name) => (Object.prototype.hasOwnProperty.call(table, name) ? table[name] : undefined);
++})();
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp b/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
-index 93c82ed..daf460d 100644
+index 93c82ed6..daf460d6 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
 +++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserApp.cpp
 @@ -48,7 +48,8 @@ if (process_type.empty()) {
@@ -2235,7 +3169,7 @@ index 93c82ed..daf460d 100644
  }
 \ No newline at end of file
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
-index 14618ce..5b13621 100644
+index 14618ce5..5b136217 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
 +++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.cpp
 @@ -1,7 +1,39 @@
@@ -2281,7 +3215,7 @@ index 14618ce..5b13621 100644
 +    frame->ExecuteJavaScript (script, frame->GetURL (), 0);
 +}
 diff --git a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
-index 499bb73..8cdd31e 100644
+index 499bb738..8cdd31e9 100644
 --- a/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
 +++ b/src/WallpaperEngine/WebBrowser/CEF/BrowserClient.h
 @@ -1,20 +1,29 @@
