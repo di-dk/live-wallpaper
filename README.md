@@ -22,6 +22,13 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - Subscribe and unsubscribe with one click, from the Workshop tab or by right-clicking an installed
   wallpaper. Unsubscribing deletes the wallpaper's files from your computer straight away
 - Select mode: tick several installed wallpapers and unsubscribe from all of them at once
+- A Discover tab with rows of fresh picks (trending, most subscribed, top rated, newest, and more),
+  using the same filters and the same subscribe panel as the Workshop tab
+- Workshop filters shown as cards of clickable pills, with one-click reset to the defaults
+- A background playlist: pick wallpapers, choose how often they change (1 minute to 1 day) and
+  whether to shuffle; the background watcher rotates them even when the window is closed
+- Previews play in the side panel (videos and animated previews), and black first frames are
+  skipped when making thumbnails
 - Every tile shows the wallpaper's size; sort your library by name, size, date added or popularity
   (sign in to Steam once inside the app; Steam downloads the wallpapers, so keep it running)
 - New Workshop downloads appear automatically

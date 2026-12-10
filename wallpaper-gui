@@ -13,6 +13,7 @@ import html
 import json
 import math
 import os
+import random
 import re
 import shlex
 import shutil
@@ -29,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 CONFIG_DIR = os.path.expanduser("~/.config/wallpaper-gui")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 THUMB_DIR = os.path.expanduser("~/.cache/wallpaper-gui/thumbs")
+BLACK_LEVEL = 12          # a frame darker than this (0-255) counts as black for thumbnails
 AUTOSTART_FILE = os.path.expanduser("~/.config/autostart/wallpaper-gui.desktop")
 MPVPAPER = os.path.expanduser("~/.local/bin/mpvpaper")
 SELF = os.path.abspath(__file__)
@@ -56,6 +58,21 @@ WS_SORTS = [("trend", "Trending"), ("totaluniquesubscribers", "Most subscribed")
             ("toprated", "Top rated"), ("mostrecent", "Newest"), ("lastupdated", "Recently updated")]
 WS_DAYS = [(1, "Today"), (7, "This week"), (30, "This month"), (90, "Three months"),
            (365, "This year"), (-1, "All time")]
+# Rows on the Discover tab: (title, sort, days, extra required tag)
+DISCOVER_ROWS = [
+    ("Trending today", "trend", 1, ""),
+    ("Trending this week", "trend", 7, ""),
+    ("Most subscribed this month", "totaluniquesubscribers", 30, ""),
+    ("Top rated", "toprated", 365, ""),
+    ("Newest", "mostrecent", 7, ""),
+    ("Recently updated", "lastupdated", 7, ""),
+    ("Trending scenes", "trend", 7, "Scene"),
+    ("Trending videos", "trend", 7, "Video"),
+    ("Trending web wallpapers", "trend", 7, "Web"),
+]
+DISCOVER_COUNT = 16                  # wallpapers shown per row
+
+
 _GENRES = ["Abstract", "Animal", "Anime", "Cartoon", "CGI", "Cyberpunk", "Fantasy", "Game", "Girls",
            "Guys", "Landscape", "Medieval", "Memes", "MMD", "Music", "Nature", "Pixel art",
            "Relaxing", "Retro", "Sci-Fi", "Sports", "Technology", "Television", "Vehicle",
@@ -72,7 +89,7 @@ _RESOLUTIONS = ["Standard Definition", "1280 x 720", "1366 x 768", "1920 x 1080"
 # at first). Mode "any" shows wallpapers carrying one of the ticked tags; mode "all" shows only
 # wallpapers carrying every ticked tag.
 WS_FILTERS = [
-    ("type", "Type", "any", ["Scene", "Video", "Web", "Application"], ["Scene", "Video", "Web"]),
+    ("type", "Type", "any", ["Scene", "Video", "Web"], ["Scene", "Video", "Web"]),
     ("rating", "Age rating", "any", ["Everyone", "Questionable", "Mature"],
      ["Everyone", "Questionable"]),
     ("category", "Category", "any", ["Wallpaper", "Preset", "Asset"], ["Wallpaper"]),
@@ -92,13 +109,16 @@ WS_FILTERS = [
 ]
 
 
+WS_HIDDEN_TAGS = ["Application"]     # not offered as a filter; these never show in the Workshop tab
+
+
 def workshop_tags(ticked):
     """Turn ticked filters ({key: [tags]}) into (required, excluded) Workshop tags.
 
     Steam only knows "must have" and "must not have", so a group where any ticked tag is welcome
     becomes: must not have the tags left unticked.
     """
-    required, excluded = [], []
+    required, excluded = [], list(WS_HIDDEN_TAGS)
     for key, _title, mode, tags, default in WS_FILTERS:
         on = [t for t in tags if t in ticked.get(key, default)]
         if mode == "all":
@@ -147,6 +167,8 @@ DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
             "sort": "name",           # order of the Installed tab: one of SORTS
+            # Background playlist: wallpapers that take turns. items are wallpaper keys.
+            "playlist": {"items": [], "minutes": 30, "shuffle": False, "enabled": False},
             # True while a wallpaper is meant to be showing; the watcher keeps it that way
             "active": False}
 TWEAK_DEFAULTS = {"fit": "fill", "scale": 100, "x": 0, "y": 0, "fliph": False, "flipv": False,
@@ -178,6 +200,8 @@ def load_config():
         cfg["props"] = {}
     if not isinstance(cfg["workshop"], dict):
         cfg["workshop"] = {}
+    cfg["playlist"] = {**DEFAULTS["playlist"],
+                       **(cfg["playlist"] if isinstance(cfg["playlist"], dict) else {})}
     return cfg
 
 
@@ -299,32 +323,59 @@ def thumb_path(video):
         st = os.stat(video)
     except OSError:
         return None
-    key = hashlib.sha1(f"{video}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
+    key = hashlib.sha1(f"v2|{video}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()
     return os.path.join(THUMB_DIR, key + ".jpg")
 
 
+def frame_brightness(path):
+    """Average brightness (0-255) of an image, or None when it cannot be read."""
+    try:
+        r = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-frames:v", "1",
+                            "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout[0] if r.stdout else None
+
+
 def make_thumb(video):
-    """Grab a frame from the video so the thumbnail has the wallpaper's real shape."""
+    """Grab a frame from a video (or animated preview) so the thumbnail shows the wallpaper's
+    real shape. Many start on a black fade-in, so try a few moments and keep the first frame
+    that is not black, or else the brightest one."""
     out = thumb_path(video)
     if not out:
         return None
     if os.path.isfile(out) and os.path.getsize(out) > 0:
         return out
     os.makedirs(THUMB_DIR, exist_ok=True)
-    for seek in ("2", "0"):
+    best, best_level = None, -1
+    for seek in ("2", "5", "1", "0.5", "0"):
+        tmp = out + ".try.jpg"
         try:
             subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", seek, "-i", video,
-                            "-frames:v", "1", "-vf", f"scale={THUMB_W * 2}:-2", out],
+                            "-frames:v", "1", "-vf", f"scale={THUMB_W * 2}:-2", tmp],
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired):
-            return None
-        if os.path.isfile(out) and os.path.getsize(out) > 0:
-            return out
+            break
+        if not (os.path.isfile(tmp) and os.path.getsize(tmp) > 0):
+            continue
+        level = frame_brightness(tmp)
+        level = 0 if level is None else level
+        if level > best_level:
+            os.replace(tmp, out)
+            best, best_level = out, level
+        if best_level >= BLACK_LEVEL:
+            break
     try:
-        os.remove(out)
+        os.remove(out + ".try.jpg")
     except OSError:
         pass
-    return None
+    if best is None:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+    return best
 
 
 # ---- workshop -------------------------------------------------------------
@@ -334,7 +385,7 @@ def http_get(url, timeout=25):
         return r.read()
 
 
-def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1):
+def workshop_fetch(text="", sort="trend", days=7, tags=(), excluded=(), page=1):
     """One page of the Wallpaper Engine Workshop, read from Steam's public browse page.
 
     The page carries its results as JSON. Returns {"items": [...], "pages": n, "total": n}
@@ -382,6 +433,46 @@ def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1):
                       "author": authors.get(str(r.get("creator")), "")})
     return {"items": items, "pages": int(found.get("total_pages") or 1),
             "total": int(found.get("total_count") or len(items))}
+
+
+WS_QUERY_DIR = os.path.expanduser("~/.cache/wallpaper-gui/workshop-pages")
+WS_QUERY_TTL = 600                   # seconds a Workshop page is reused before asking Steam again
+_ws_memory = {}
+
+
+def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1, fresh=False):
+    """workshop_fetch with a short-lived cache (memory and disk), so going back to a search
+    you just made, paging ahead, or reopening the app shows results at once."""
+    key = hashlib.sha1(json.dumps([text, sort, days, list(tags), list(excluded), page]).encode()).hexdigest()
+    now = time.time()
+    hit = _ws_memory.get(key)
+    if hit and now - hit[0] < WS_QUERY_TTL and not fresh:
+        return hit[1]
+    path = os.path.join(WS_QUERY_DIR, key + ".json")
+    if not fresh:
+        try:
+            if now - os.path.getmtime(path) < WS_QUERY_TTL:
+                with open(path) as f:
+                    result = json.load(f)
+                _ws_memory[key] = (now, result)
+                return result
+        except (OSError, ValueError):
+            pass
+    result = workshop_fetch(text, sort, days, tags, excluded, page)
+    _ws_memory[key] = (now, result)
+    try:
+        os.makedirs(WS_QUERY_DIR, exist_ok=True)
+        tmp = f"{path}.{threading.get_ident()}.part"
+        with open(tmp, "w") as f:
+            json.dump(result, f)
+        os.replace(tmp, path)
+        for name in os.listdir(WS_QUERY_DIR):          # forget pages that have expired
+            old = os.path.join(WS_QUERY_DIR, name)
+            if now - os.path.getmtime(old) > WS_QUERY_TTL * 6:
+                os.remove(old)
+    except OSError:
+        pass
+    return result
 
 
 def workshop_thumb(item):
@@ -676,8 +767,93 @@ def resolve_monitor(cfg):
     return monitors[0]
 
 
+# ---- playlist -------------------------------------------------------------
+# The playlist itself lives in the config. Which entry is showing and when it changes live in
+# a separate small file, so the window and the background watcher (which both rotate it) never
+# overwrite each other's settings.
+PLAYLIST_STATE = os.path.join(CONFIG_DIR, "playlist-state.json")
+PLAYLIST_LOCK = os.path.join(CONFIG_DIR, "playlist.lock")
+PLAYLIST_MINUTES = [(1, "1 minute"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"),
+                    (30, "30 minutes"), (60, "1 hour"), (180, "3 hours"), (360, "6 hours"),
+                    (1440, "1 day")]
+
+
+def playlist_items(cfg):
+    """The playlist's wallpapers that still exist on disk, in order."""
+    return [k for k in cfg["playlist"].get("items", []) if isinstance(k, str) and os.path.exists(k)]
+
+
+def playlist_state():
+    try:
+        with open(PLAYLIST_STATE) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def playlist_save_state(state):
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    tmp = PLAYLIST_STATE + ".part"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, PLAYLIST_STATE)
+
+
+def playlist_on(cfg):
+    return bool(cfg["playlist"].get("enabled")) and len(playlist_items(cfg)) >= 2
+
+
+def playlist_effective(cfg):
+    """The config to start a wallpaper from: while a playlist runs, its current entry replaces the
+    selected wallpaper."""
+    if playlist_on(cfg):
+        cur = playlist_state().get("current")
+        if cur and os.path.exists(cur):            # also a wallpaper picked by hand meanwhile
+            return {**cfg, "video": cur}
+    return cfg
+
+
+def playlist_pin(cfg, key):
+    """A wallpaper was picked by hand: show it now and let the playlist carry on from there."""
+    state = playlist_state()
+    state["current"] = key
+    state["next"] = time.time() + int(cfg["playlist"].get("minutes", 30)) * 60
+    playlist_save_state(state)
+
+
+def playlist_tick(force=False):
+    """Move to the next wallpaper when it is time. Returns the new wallpaper's key, or None."""
+    import fcntl
+    cfg = load_config()
+    if not cfg.get("active") or not playlist_on(cfg):
+        return None
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(PLAYLIST_LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        state, now = playlist_state(), time.time()
+        items = playlist_items(cfg)
+        cur = state.get("current")
+        if not cur:
+            state.update(current=cfg["video"] if cfg["video"] in items else items[0],
+                         next=now + int(cfg["playlist"]["minutes"]) * 60)
+            playlist_save_state(state)
+            return None
+        if not force and now < state.get("next", 0):
+            return None
+        if cfg["playlist"].get("shuffle"):
+            key = random.choice([k for k in items if k != cur])
+        else:
+            key = items[(items.index(cur) + 1) % len(items) if cur in items else 0]
+        state.update(current=key, next=now + int(cfg["playlist"]["minutes"]) * 60)
+        playlist_save_state(state)
+    start_wallpaper(cfg)
+    return key
+
+
 def start_wallpaper(cfg):
     """Start the selected wallpaper detached. Returns an error string or None."""
+    cfg = playlist_effective(cfg)
     if not cfg["video"] or not os.path.exists(cfg["video"]):
         return "Pick a wallpaper first."
     cfg = {**cfg, "monitor": resolve_monitor(cfg)}      # the saved choice itself is left alone
@@ -784,6 +960,9 @@ def main_watch(apply_now):
             state["pending"] = GLib.timeout_add(2500, reapply_after_display)
 
     def check():
+        key = playlist_tick()
+        if key:
+            log("playlist: " + os.path.basename(key))
         cfg = load_config()
         if cfg.get("active") and not is_running() and not state["pending"]:
             state["down"] += 1
@@ -837,6 +1016,19 @@ flowboxchild:selected { background: #3a8ee6; }
 .selbar { background: #2b2f3a; padding: 6px 12px; }
 flowboxchild.picked { background: #d9534f; }
 .picked-mark { background: #d9534f; color: white; font-weight: bold; }
+.filter-pop { padding: 14px; }
+.filter-card { background: #22252d; border-radius: 10px; padding: 10px 12px;
+               border-left: 3px solid transparent; }
+.filter-card.changed { border-left-color: #7fb2ff; }
+.filter-title { font-weight: bold; }
+.filter-count { color: #9aa3b2; font-size: 0.85em; }
+.linkbtn { color: #7fb2ff; min-height: 0; padding: 0 8px; font-size: 0.85em; }
+.chips flowboxchild { padding: 2px; }
+.chips flowboxchild:hover { background: transparent; }
+.chip { padding: 3px 13px; min-height: 0; border-radius: 999px; background: #2b2f3a;
+        border: 1px solid #3a4050; color: #cfd6e4; box-shadow: none; }
+.chip:hover { background: #353b49; }
+.chip:checked { background: #3a8ee6; border-color: #3a8ee6; color: white; }
 """
 TEX_W, TEX_H = 480, 270              # thumbnails are stored at this size, then scaled down
 SIDE_W = 330
@@ -851,7 +1043,8 @@ def main_gui():
     from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Gio
     try:
         gi.require_version("WebKit", "6.0")
-        from gi.repository import WebKit
+        gi.require_version("Soup", "3.0")
+        from gi.repository import WebKit, Soup
     except (ValueError, ImportError):
         WebKit = None     # no in-app Workshop; the Workshop button falls back to Steam
 
@@ -943,6 +1136,7 @@ def main_gui():
             self.ws_pending = set()   # subscribed here, Steam has not downloaded them yet
             self.ws_removed = set()   # unsubscribed here, Steam has not removed them yet
             self.ws_items, self.ws_tiles = [], {}
+            self.dis_tiles, self.dis_gen, self.dis_stale = [], 0, True    # the Discover tab
             self.ws_gen = 0           # goes up with every new search; old answers are dropped
             self.ws_page = self.ws_pages = 0
             self.ws_busy = False
@@ -957,7 +1151,7 @@ def main_gui():
             self.pick_marks = {}      # key -> (flowbox child, tick label)
             self.ws_after_login = None
             self.ws_ready = False
-            self.ws_pool = ThreadPoolExecutor(max_workers=8)
+            self.ws_pool = ThreadPoolExecutor(max_workers=16)
 
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             self.set_child(root)
@@ -969,10 +1163,12 @@ def main_gui():
             tabs.add_css_class("linked")
             self.tab_installed = Gtk.ToggleButton(label="Installed", active=True)
             self.tab_workshop = Gtk.ToggleButton(label="Workshop", group=self.tab_installed)
-            for b in (self.tab_installed, self.tab_workshop):
+            self.tab_discover = Gtk.ToggleButton(label="Discover", group=self.tab_installed)
+            for b in (self.tab_installed, self.tab_workshop, self.tab_discover):
                 b.add_css_class("tab")
                 tabs.append(b)
             self.tab_workshop.connect("toggled", self.on_tab)
+            self.tab_discover.connect("toggled", self.on_tab)
             bar.append(tabs)
             top = Gtk.Box(spacing=10, hexpand=True)      # the Installed tab's tools
             self.lib_tools = top
@@ -994,6 +1190,11 @@ def main_gui():
                 "Tick several wallpapers, then unsubscribe from all of them at once"))
             self.select_btn.connect("toggled", self.on_select_mode)
             top.append(self.select_btn)
+            self.pl_btn = Gtk.MenuButton(label="Playlist", popover=self.build_playlist(),
+                                         tooltip_text="Let several wallpapers take turns")
+            top.append(self.pl_btn)
+            self.pl_label()
+            GLib.timeout_add_seconds(10, self.pl_poll)
             for text, handler in (("Add folder…", self.on_add_folder),
                                   ("Rescan", lambda _b: self.rescan()),
                                   ("Open file…", self.on_browse)):
@@ -1050,6 +1251,10 @@ def main_gui():
                                        halign=Gtk.Align.CENTER)
             self.preview.set_size_request(PREVIEW_W, PREVIEW_H)
             self.preview.add_css_class("preview")
+            self.preview.connect("unmap", lambda _w: getattr(self, "prev_media", None)
+                                 and self.prev_media.pause())
+            self.preview.connect("map", lambda _w: getattr(self, "prev_media", None)
+                                 and self.prev_media.play())
             side.append(self.preview)
             self.video_label = label(css="wp-title", wrap=True, max_width_chars=26)
             self.video_label.set_wrap_mode(2)  # word or character, for long titles
@@ -1231,6 +1436,13 @@ def main_gui():
                     if item["video"]:
                         # Show the Workshop preview first, then swap in a real video frame.
                         slow.append((pic, item["video"]))
+                    elif item["preview"] and item["preview"].lower().endswith(".gif"):
+                        # An animated preview often opens on black; pick a better frame.
+                        gif = thumb_path(item["preview"])
+                        if gif and os.path.isfile(gif) and os.path.getsize(gif) > 0:
+                            quick[-1] = (pic, gif)
+                        else:
+                            slow.append((pic, item["preview"]))
                 if item["key"] == self.cfg["video"]:
                     self.flow.select_child(cell.get_parent())
             self.pick_marks = {key: (cell.get_parent(), tick) for key, cell, tick in ticks}
@@ -1321,16 +1533,84 @@ def main_gui():
                 if path:
                     GLib.idle_add(self.set_picture, pic, path, load_id, video)
 
+        def stop_preview(self):
+            """Stop whatever is playing in the side preview."""
+            if getattr(self, "prev_timer", 0):
+                GLib.source_remove(self.prev_timer)
+            self.prev_timer = 0
+            media, self.prev_media = getattr(self, "prev_media", None), None
+            if media is not None:
+                try:
+                    media.pause()
+                except Exception:
+                    pass
+
         def update_preview(self):
-            """Large preview of the selected wallpaper in the side panel."""
+            """Large preview of the selected wallpaper in the side panel. Videos play (muted, in a
+            loop) and animated previews run; anything else shows a still image."""
             v = self.cfg["video"]
+            item = next((i for i in self.items if i["key"] == v), None)
+            self.stop_preview()
+            if item and item["video"] and os.path.isfile(item["video"]) and self.play_video_preview(item["video"]):
+                return
+            if item and (item["preview"] or "").lower().endswith(".gif") and self.play_gif_preview(item["preview"]):
+                return
             path = thumb_path(v) if v and os.path.isfile(v) else None
             if not (path and os.path.isfile(path) and os.path.getsize(path) > 0):
-                path = next((i["preview"] for i in self.items if i["key"] == v), None)
+                path = item["preview"] if item else None
             if path:
                 self.load_picture(self.preview, path, PREVIEW_W, PREVIEW_H)
             else:
                 self.preview.set_paintable(None)
+
+        def play_video_preview(self, video):
+            try:
+                media = Gtk.MediaFile.new_for_filename(video)
+                media.set_muted(True)
+                media.set_loop(True)
+            except Exception:
+                return False
+            self.prev_media = media
+            self.preview.set_paintable(media)
+
+            def failed(m, _p):
+                if m is self.prev_media and m.get_error() is not None:     # no codec: show the still
+                    self.prev_media = None
+                    path = thumb_path(video)
+                    if path and os.path.isfile(path):
+                        self.load_picture(self.preview, path, PREVIEW_W, PREVIEW_H)
+            media.connect("notify::error", failed)
+            media.play()
+            return True
+
+        def play_gif_preview(self, path):
+            try:
+                anim = GdkPixbuf.PixbufAnimation.new_from_file(path)
+            except GLib.Error:
+                return False
+            if anim.is_static_image():
+                return False
+            it = anim.get_iter(None)
+
+            def show():
+                pb = it.get_pixbuf()
+                w, h = pb.get_width(), pb.get_height()
+                k = min(PREVIEW_W / w, PREVIEW_H / h)
+                pb = pb.scale_simple(max(1, round(w * k)), max(1, round(h * k)),
+                                     GdkPixbuf.InterpType.BILINEAR)
+                self.preview.set_paintable(Gdk.Texture.new_for_pixbuf(pb))
+
+            def tick():
+                if not self.preview.get_mapped():
+                    return True
+                it.advance(None)
+                show()
+                delay = it.get_delay_time()
+                self.prev_timer = GLib.timeout_add(max(20, delay if delay > 0 else 100), tick)
+                return False
+            show()
+            self.prev_timer = GLib.timeout_add(max(20, it.get_delay_time()), tick)
+            return True
 
         def on_search(self, entry):
             self.query = entry.get_text().strip().lower()
@@ -1415,7 +1695,10 @@ def main_gui():
             self.ws_days = drop([text for _v, text in WS_DAYS])
             self.ws_days.set_selected(1)
             self.ws_filter_btn = Gtk.MenuButton(label="Filters", popover=self.build_filters())
-            for w in (self.ws_sort, self.ws_days, self.ws_filter_btn):
+            self.ws_reset_tool = Gtk.Button(label="Reset filters", visible=False, tooltip_text=(
+                "Put every Workshop filter back to its default"))
+            self.ws_reset_tool.connect("clicked", self.on_filter_reset)
+            for w in (self.ws_sort, self.ws_days, self.ws_filter_btn, self.ws_reset_tool):
                 t.append(w)
             self.ws_filter_label()
             signin = Gtk.Button(label="Sign in", tooltip_text=(
@@ -1446,7 +1729,10 @@ def main_gui():
             scroll.set_child(inner)
             scroll.connect("edge-reached", lambda _s, pos: pos == Gtk.PositionType.BOTTOM
                            and self.ws_load())
-            page.append(scroll)
+            self.ws_left = Gtk.Stack(hexpand=True)       # browse grid, or the Discover rows
+            self.ws_left.add_named(scroll, "browse")
+            self.ws_left.add_named(self.build_discover(), "discover")
+            page.append(self.ws_left)
 
             side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             side.add_css_class("sidebar")
@@ -1491,41 +1777,64 @@ def main_gui():
             return page
 
         def build_filters(self):
-            """The Filters menu: every Workshop tag group as tick boxes."""
-            self.ws_checks = {}
+            """The Filters menu: a card per Workshop tag group, each tag a pill you switch on or off."""
+            self.ws_checks, self.ws_cards, self.ws_counts = {}, {}, {}
             self.ws_filter_timer = 0
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-            for side in ("top", "bottom", "start", "end"):
-                getattr(box, f"set_margin_{side}")(10)
             saved = self.cfg["workshop"]
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            outer.add_css_class("filter-pop")
+            top = Gtk.Box(spacing=8)
+            titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            titles.append(label("Filters", "heading"))
+            titles.append(label("Choose what shows in the Workshop. Changes apply as you click.", "dim"))
+            top.append(titles)
+            self.ws_reset_pop = Gtk.Button(label="Reset to default", valign=Gtk.Align.CENTER,
+                                           tooltip_text="Put every filter back to its default")
+            self.ws_reset_pop.add_css_class("suggested-action")
+            self.ws_reset_pop.connect("clicked", self.on_filter_reset)
+            top.append(self.ws_reset_pop)
+            outer.append(top)
+            outer.append(Gtk.Separator())
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             for key, title, mode, tags, default in WS_FILTERS:
-                head = Gtk.Box(spacing=6)
-                head.append(label(title, "section", hexpand=True))
-                if mode == "any" and len(tags) > 4:
-                    for text, value in (("All", True), ("None", False)):
+                card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                card.add_css_class("filter-card")
+                head = Gtk.Box(spacing=4)
+                head.append(label(title, "filter-title"))
+                self.ws_counts[key] = label("", "filter-count", hexpand=True, margin_start=6)
+                head.append(self.ws_counts[key])
+                if len(tags) > 4:
+                    pairs = (("All", True), ("None", False)) if mode == "any" else (("Clear", False),)
+                    for text, value in pairs:
                         b = Gtk.Button(label=text)
                         b.add_css_class("flat")
+                        b.add_css_class("linkbtn")
                         b.connect("clicked", self.on_filter_all, key, value)
                         head.append(b)
-                box.append(head)
-                grid = Gtk.Grid(column_spacing=12, row_spacing=0, column_homogeneous=True)
+                card.append(head)
+                if mode == "all":
+                    card.append(label("Wallpapers must have every tag you switch on.", "dim"))
+                chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=False,
+                                    column_spacing=2, row_spacing=2, max_children_per_line=8,
+                                    min_children_per_line=2, activate_on_single_click=False)
+                chips.add_css_class("chips")
                 ticked = saved.get(key, default)
                 self.ws_checks[key] = {}
-                for i, tag in enumerate(tags):
-                    c = Gtk.CheckButton(label=tag, active=tag in ticked)
+                for tag in tags:
+                    c = Gtk.ToggleButton(label=tag, active=tag in ticked, focus_on_click=False)
+                    c.add_css_class("chip")
                     c.connect("toggled", self.on_filter)
-                    grid.attach(c, i % 3, i // 3, 1, 1)
+                    chips.append(c)
                     self.ws_checks[key][tag] = c
-                box.append(grid)
-            reset = Gtk.Button(label="Reset filters", halign=Gtk.Align.START)
-            reset.set_margin_top(8)
-            reset.connect("clicked", self.on_filter_reset)
-            box.append(reset)
-            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-            scroll.set_min_content_height(560)
-            scroll.set_min_content_width(620)
-            scroll.set_child(box)
-            return Gtk.Popover(child=scroll)
+                card.append(chips)
+                self.ws_cards[key] = card
+                body.append(card)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True)
+            scroll.set_min_content_height(520)
+            scroll.set_min_content_width(580)
+            scroll.set_child(body)
+            outer.append(scroll)
+            return Gtk.Popover(child=outer)
 
         def ws_ticked(self):
             return {key: [tag for tag, c in checks.items() if c.get_active()]
@@ -1533,8 +1842,20 @@ def main_gui():
 
         def ws_filter_label(self):
             ticked = self.ws_ticked()
-            n = sum(1 for key, _t, _m, _tags, default in WS_FILTERS if ticked[key] != default)
+            changed = {key: set(ticked[key]) != set(default)
+                       for key, _t, _m, _tags, default in WS_FILTERS}
+            n = sum(changed.values())
             self.ws_filter_btn.set_label(f"Filters ({n} changed)" if n else "Filters")
+            self.ws_reset_tool.set_visible(bool(n))
+            self.ws_reset_pop.set_sensitive(bool(n))
+            for key, _t, mode, tags, _d in WS_FILTERS:      # mark the groups that differ from default
+                if changed[key]:
+                    self.ws_cards[key].add_css_class("changed")
+                else:
+                    self.ws_cards[key].remove_css_class("changed")
+                on = len(ticked[key])
+                self.ws_counts[key].set_text(f"{on} of {len(tags)}" if mode == "any"
+                                             else (f"{on} on" if on else ""))
 
         def on_filter(self, *_a):
             """A filter was ticked: save the choice and search again once the clicking stops."""
@@ -1542,7 +1863,7 @@ def main_gui():
                 return
             ticked = self.ws_ticked()
             self.cfg["workshop"] = {key: ticked[key] for key, _t, _m, _tags, default in WS_FILTERS
-                                    if ticked[key] != default}
+                                    if set(ticked[key]) != set(default)}
             self.ws_filter_label()
             if self.ws_filter_timer:
                 GLib.source_remove(self.ws_filter_timer)
@@ -1551,7 +1872,11 @@ def main_gui():
         def on_filter_settled(self):
             self.ws_filter_timer = 0
             save_config(self.cfg)
-            self.ws_reload()
+            self.dis_stale = True
+            if self.tab_discover.get_active():
+                self.dis_reload()
+            else:
+                self.ws_reload()
             return False
 
         def set_filters(self, wanted):
@@ -1571,12 +1896,15 @@ def main_gui():
             self.set_filters({key: default for key, _t, _m, _tags, default in WS_FILTERS})
 
         def on_tab(self, _btn):
-            ws = self.tab_workshop.get_active()
-            self.pages.set_visible_child_name("workshop" if ws else "installed")
-            self.lib_tools.set_visible(not ws)
+            ws, dis = self.tab_workshop.get_active(), self.tab_discover.get_active()
+            self.pages.set_visible_child_name("workshop" if ws or dis else "installed")
+            self.ws_left.set_visible_child_name("discover" if dis else "browse")
+            self.lib_tools.set_visible(not (ws or dis))
             self.ws_tools.set_visible(ws)
             if ws and not self.ws_items and not self.ws_busy:
                 self.ws_reload()
+            if dis and self.dis_stale:
+                self.dis_reload()
 
         def on_ws_sort(self, *_a):
             self.ws_days.set_visible(WS_SORTS[self.ws_sort.get_selected()][0] == "trend")
@@ -1604,8 +1932,8 @@ def main_gui():
             if text and sort == "trend":
                 sort = "textsearch"         # with search words, "Trending" means best match
             tags, excluded = workshop_tags(self.ws_ticked())
-            args = (text, sort, WS_DAYS[self.ws_days.get_selected()][0], tags, excluded,
-                    self.ws_page + 1)
+            self.ws_args = (text, sort, WS_DAYS[self.ws_days.get_selected()][0], tags, excluded)
+            args = self.ws_args + (self.ws_page + 1,)
             self.ws_note.set_text("Loading…" if not self.ws_items else self.ws_note.get_text())
             self.ws_more.set_sensitive(False)
             gen = self.ws_gen
@@ -1643,9 +1971,26 @@ def main_gui():
             self.ws_more.set_visible(bool(n) and self.ws_page < self.ws_pages)
             for it in jobs:
                 self.ws_pool.submit(self.ws_thumb_job, it, gen)
+            if self.ws_page < self.ws_pages:      # fetch the next page now so "Load more" is instant
+                threading.Thread(target=self.ws_prefetch, args=(self.ws_args, self.ws_page + 1),
+                                 daemon=True).start()
             return False
 
+        def ws_prefetch(self, args, page):
+            try:
+                workshop_query(*args, page)
+            except (OSError, ValueError):
+                pass
+
         def ws_add_tile(self, it):
+            cell, pic, mark = self.ws_make_tile(it)
+            self.ws_flow.append(cell)
+            self.ws_tiles[it["id"]] = {"pic": pic, "mark": mark, "item": it}
+            self.ws_mark(it["id"])
+            return it
+
+        def ws_make_tile(self, it):
+            """One Workshop wallpaper as a square tile: (widget, picture, installed-mark)."""
             pic = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False)
             pic.set_size_request(WS_TILE, WS_TILE)
             cell = Gtk.Overlay(tooltip_text=it["title"])
@@ -1664,10 +2009,7 @@ def main_gui():
             mark.add_css_class("badge")
             mark.add_css_class("mark")
             cell.add_overlay(mark)
-            self.ws_flow.append(cell)
-            self.ws_tiles[it["id"]] = {"pic": pic, "mark": mark, "item": it}
-            self.ws_mark(it["id"])
-            return it
+            return cell, pic, mark
 
         def ws_thumb_job(self, it, gen):
             """Worker thread: fetch one preview, then show it from the UI thread."""
@@ -1675,14 +2017,113 @@ def main_gui():
                 return
             path = workshop_thumb(it)
             if path:
-                GLib.idle_add(self.ws_set_thumb, it["id"], path, gen)
+                pb = self.scaled(path, WS_TILE, WS_TILE, cover=True)    # decode off the UI thread
+                GLib.idle_add(self.ws_set_thumb, it["id"], path, gen, pb)
 
-        def ws_set_thumb(self, wid, path, gen):
+        def ws_set_thumb(self, wid, path, gen, pb=None):
             tile = self.ws_tiles.get(wid)
             if gen == self.ws_gen and tile:
-                pb = self.scaled(path, WS_TILE, WS_TILE, cover=True)
                 if pb is not None:
                     tile["pic"].set_paintable(Gdk.Texture.new_for_pixbuf(pb))
+                if self.ws_selected and self.ws_selected["id"] == wid:
+                    self.load_picture(self.ws_preview, path, PREVIEW_W, PREVIEW_W)
+            return False
+
+        def build_discover(self):
+            """The Discover tab: a row of wallpapers for each way of finding new ones."""
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            head = Gtk.Box(spacing=10, margin_top=12, margin_start=14, margin_end=14)
+            titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            titles.append(label("Discover", "heading"))
+            titles.append(label("Fresh picks from the Workshop. Your Workshop filters apply here too.", "dim"))
+            head.append(titles)
+            refresh = Gtk.Button(label="Refresh", valign=Gtk.Align.CENTER)
+            refresh.connect("clicked", lambda _b: self.dis_reload(fresh=True))
+            head.append(refresh)
+            outer.append(head)
+            self.dis_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                                    margin_top=8, margin_bottom=16, margin_start=14, margin_end=14)
+            scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            scroll.set_child(self.dis_rows)
+            outer.append(scroll)
+            return outer
+
+        def dis_reload(self, fresh=False):
+            """Rebuild every row from the Workshop (pages are cached for a few minutes)."""
+            self.dis_stale = False
+            self.dis_gen += 1
+            gen = self.dis_gen
+            self.dis_tiles = []
+            while (child := self.dis_rows.get_first_child()) is not None:
+                self.dis_rows.remove(child)
+            ticked = self.ws_ticked()
+            required, excluded = workshop_tags(ticked)
+            for title, sort, days, extra in DISCOVER_ROWS:
+                if extra and extra not in ticked["type"]:
+                    continue                      # that type is switched off in the filters
+                tags = required + ([extra] if extra not in required and extra else [])
+                strip = Gtk.Box(spacing=6)
+                note = label("Loading…", "dim")
+                strip.append(note)
+                self.dis_rows.append(self.dis_make_row(title, strip))
+
+                def work(strip=strip, note=note, sort=sort, days=days, tags=tags):
+                    try:
+                        result, err = workshop_query("", sort, days, tags, excluded, 1, fresh), None
+                    except (OSError, ValueError) as e:
+                        result, err = None, str(getattr(e, "reason", e))
+                    GLib.idle_add(self.dis_fill, gen, strip, note, result, err)
+                threading.Thread(target=work, daemon=True).start()
+
+        def dis_make_row(self, title, strip):
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            head = Gtk.Box(spacing=4)
+            head.append(label(title, "wp-title", hexpand=True))
+            scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                        hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+            scroll.set_child(strip)
+            scroll.set_min_content_height(WS_TILE + 22)
+            for text, sign in (("‹", -1), ("›", 1)):
+                b = Gtk.Button(label=text)
+                b.add_css_class("flat")
+                b.connect("clicked", lambda _b, sc=scroll, sg=sign: sc.get_hadjustment().set_value(
+                    sc.get_hadjustment().get_value() + sg * 3 * (WS_TILE + 6)))
+                head.append(b)
+            row.append(head)
+            row.append(scroll)
+            return row
+
+        def dis_fill(self, gen, strip, note, result, err):
+            if gen != self.dis_gen:
+                return False
+            if err or not result["items"]:
+                note.set_text("Could not load this row: " + err if err else "Nothing found.")
+                return False
+            strip.remove(note)
+            for it in result["items"][:DISCOVER_COUNT]:
+                cell, pic, mark = self.ws_make_tile(it)
+                click = Gtk.GestureClick()
+                click.connect("released", lambda _g, _n, _x, _y, it=it: self.ws_show(it))
+                cell.add_controller(click)
+                cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+                self.dis_tiles.append({"pic": pic, "mark": mark, "item": it})
+                self.ws_mark(it["id"])
+                self.ws_pool.submit(self.dis_thumb_job, it, gen)
+            return False
+
+        def dis_thumb_job(self, it, gen):
+            if gen != self.dis_gen:
+                return
+            path = workshop_thumb(it)
+            if path:
+                GLib.idle_add(self.dis_set_thumb, it["id"], path, gen,
+                              self.scaled(path, WS_TILE, WS_TILE, cover=True))
+
+        def dis_set_thumb(self, wid, path, gen, pb):
+            if gen == self.dis_gen:
+                for tile in self.dis_tiles:
+                    if tile["item"]["id"] == wid and pb is not None:
+                        tile["pic"].set_paintable(Gdk.Texture.new_for_pixbuf(pb))
                 if self.ws_selected and self.ws_selected["id"] == wid:
                     self.load_picture(self.ws_preview, path, PREVIEW_W, PREVIEW_W)
             return False
@@ -1693,14 +2134,16 @@ def main_gui():
             return "installed" if wid in self.installed_ids and wid not in self.ws_removed else ""
 
         def ws_mark(self, wid):
-            tile = self.ws_tiles.get(wid)
-            if tile:
-                state = self.ws_state(wid)
+            state = self.ws_state(wid)
+            tiles = [t for t in self.dis_tiles if t["item"]["id"] == wid]
+            if wid in self.ws_tiles:
+                tiles.append(self.ws_tiles[wid])
+            for tile in tiles:
                 tile["mark"].set_text({"installed": "✓ Installed", "pending": "Downloading…"}.get(state, ""))
                 tile["mark"].set_visible(bool(state))
 
         def ws_marks(self):
-            for wid in self.ws_tiles:
+            for wid in set(self.ws_tiles) | {t["item"]["id"] for t in self.dis_tiles}:
                 self.ws_mark(wid)
             if self.ws_ready and self.ws_selected:
                 self.ws_show(self.ws_selected, keep_status=True)
@@ -1767,7 +2210,35 @@ def main_gui():
                 self.session = WebKit.NetworkSession.new(WEB_DIR, os.path.join(WEB_DIR, "cache"))
                 self.session.get_cookie_manager().set_persistent_storage(
                     os.path.join(WEB_DIR, "cookies.sqlite"), WebKit.CookiePersistentStorage.SQLITE)
+                # Steam hands out some sign-in cookies (the refresh token above all) without an expiry
+                # unless "Remember me" was ticked, and WebKit throws those away on exit. Give them a
+                # long life so the sign-in survives restarts.
+                cm = self.session.get_cookie_manager()
+                cm.connect("changed", lambda _m: self.keep_cookies_soon())
+                self.keep_cookies_soon()
             return self.session
+
+        def keep_cookies_soon(self):
+            if not getattr(self, "keep_timer", 0):
+                self.keep_timer = GLib.timeout_add(1500, self.keep_cookies)
+
+        def keep_cookies(self):
+            self.keep_timer = 0
+            cm = self.session.get_cookie_manager()
+
+            def got(_m, res):
+                try:
+                    cookies = cm.get_all_cookies_finish(res)
+                except Exception:
+                    return
+                for c in cookies:
+                    host = (c.get_domain() or "").lstrip(".")
+                    if c.get_expires() is None and (host.endswith("steampowered.com")
+                                                    or host.endswith("steamcommunity.com")):
+                        c.set_max_age(10 * 365 * 24 * 3600)
+                        cm.add_cookie(c, None, lambda *_a: None, None)
+            cm.get_all_cookies(None, got)
+            return False
 
         def ws_say(self, text):
             """Show the outcome of a subscribe or unsubscribe in both tabs."""
@@ -2037,13 +2508,186 @@ def main_gui():
             self.ws_batch = len(jobs)
             self.ws_action(*jobs[0])
 
+        # ---- playlist ----
+        def build_playlist(self):
+            pl = self.cfg["playlist"]
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.add_css_class("filter-pop")
+            box.set_size_request(400, -1)
+            box.append(label("Playlist", "heading"))
+            box.append(label("Wallpapers take turns on your desktop.", "dim"))
+            row = Gtk.Box(spacing=8)
+            row.append(label("Rotate wallpapers", hexpand=True))
+            self.pl_switch = Gtk.Switch(active=bool(pl["enabled"]), valign=Gtk.Align.CENTER)
+            self.pl_switch.connect("notify::active", self.on_pl_toggle)
+            row.append(self.pl_switch)
+            box.append(row)
+            row = Gtk.Box(spacing=8)
+            row.append(label("Change every", hexpand=True))
+            self.pl_minutes = Gtk.DropDown.new_from_strings([t for _m, t in PLAYLIST_MINUTES])
+            self.pl_minutes.set_selected(next((i for i, (m, _t) in enumerate(PLAYLIST_MINUTES)
+                                               if m == pl["minutes"]), 4))
+            self.pl_minutes.connect("notify::selected", self.on_pl_minutes)
+            row.append(self.pl_minutes)
+            box.append(row)
+            self.pl_shuffle = Gtk.CheckButton(label="Shuffle", active=bool(pl["shuffle"]))
+            self.pl_shuffle.connect("toggled", self.on_pl_shuffle)
+            box.append(self.pl_shuffle)
+            self.pl_status = label(css="dim", wrap=True, max_width_chars=44)
+            box.append(self.pl_status)
+            box.append(Gtk.Separator())
+            self.pl_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            scroll.set_min_content_height(200)
+            scroll.set_max_content_height(300)
+            scroll.set_propagate_natural_height(True)
+            scroll.set_child(self.pl_list)
+            box.append(scroll)
+            buttons = Gtk.Box(spacing=6)
+            for text, handler, tip in (
+                    ("Add selected", self.on_pl_add_selected, "Add the wallpaper selected in the gallery"),
+                    ("Next wallpaper", self.on_pl_next, "Switch to the next wallpaper now"),
+                    ("Clear", self.on_pl_clear, "Empty the playlist")):
+                b = Gtk.Button(label=text, tooltip_text=tip)
+                b.connect("clicked", handler)
+                buttons.append(b)
+            box.append(buttons)
+            box.append(label("Tip: right-click any wallpaper and choose Add to playlist. "
+                             "Picking a wallpaper by hand shows it right away; the playlist carries on from it.",
+                             "dim", wrap=True, max_width_chars=48))
+            pop = Gtk.Popover(child=box)
+            pop.connect("show", lambda _p: self.pl_refresh())
+            self.pl_refresh()
+            return pop
+
+        def pl_title(self, key):
+            return next((i["title"] for i in self.items if i["key"] == key), os.path.basename(key))
+
+        def pl_label(self):
+            n = len(self.cfg["playlist"]["items"])
+            on = self.cfg["playlist"]["enabled"]
+            self.pl_btn.set_label(f"Playlist ({n})" if on and n else "Playlist")
+
+        def pl_save(self):
+            save_config(self.cfg)
+            self.pl_label()
+            self.pl_refresh()
+
+        def pl_refresh(self):
+            pl = self.cfg["playlist"]
+            while (child := self.pl_list.get_first_child()) is not None:
+                self.pl_list.remove(child)
+            cur = playlist_state().get("current")
+            for i, key in enumerate(pl["items"]):
+                row = Gtk.Box(spacing=4)
+                mark = "▶ " if key == cur and playlist_on(self.cfg) else ""
+                gone = "" if os.path.exists(key) else " (missing)"
+                row.append(label(f"{mark}{self.pl_title(key)}{gone}", hexpand=True, ellipsize=3,
+                                 max_width_chars=34))
+                for text, fn in (("↑", lambda _b, k=key: self.pl_move(k, -1)),
+                                 ("↓", lambda _b, k=key: self.pl_move(k, 1)),
+                                 ("✕", lambda _b, k=key: self.pl_remove(k))):
+                    b = Gtk.Button(label=text)
+                    b.add_css_class("flat")
+                    b.connect("clicked", fn)
+                    row.append(b)
+                self.pl_list.append(row)
+            if not pl["items"]:
+                self.pl_list.append(label("Nothing here yet. Add wallpapers to get started.", "dim"))
+            if not pl["enabled"]:
+                msg = "Off."
+            elif len(playlist_items(self.cfg)) < 2:
+                msg = "Add at least two wallpapers."
+            else:
+                state = playlist_state()
+                left = max(0, int(state.get("next", 0) - time.time()) // 60)
+                msg = ("Showing " + self.pl_title(state["current"]) + f". Next change in about {left} min."
+                       if state.get("current") else "Starts with the next change.")
+            self.pl_status.set_text(msg)
+
+        def pl_add(self, key):
+            if key not in self.cfg["playlist"]["items"]:
+                self.cfg["playlist"]["items"].append(key)
+                self.pl_save()
+                self.status.set_text(f"Added “{self.pl_title(key)}” to the playlist.")
+
+        def pl_remove(self, key):
+            if key in self.cfg["playlist"]["items"]:
+                self.cfg["playlist"]["items"].remove(key)
+                self.pl_save()
+
+        def pl_move(self, key, delta):
+            items = self.cfg["playlist"]["items"]
+            i = items.index(key)
+            j = i + delta
+            if 0 <= j < len(items):
+                items[i], items[j] = items[j], items[i]
+                self.pl_save()
+
+        def on_pl_toggle(self, sw, _p):
+            self.cfg["playlist"]["enabled"] = sw.get_active()
+            if not sw.get_active():             # keep what is showing now
+                cur = playlist_state().get("current")
+                if cur and os.path.exists(cur):
+                    self.cfg["video"] = cur
+            else:
+                if self.cfg["video"]:
+                    playlist_pin(self.cfg, self.cfg["video"])
+                    if not self.cfg["active"]:
+                        self.on_start(None)
+                spawn_watcher()
+            self.pl_save()
+
+        def on_pl_minutes(self, dd, _p):
+            self.cfg["playlist"]["minutes"] = PLAYLIST_MINUTES[dd.get_selected()][0]
+            self.pl_save()
+            state = playlist_state()
+            if state.get("current"):
+                playlist_pin(self.cfg, state["current"])         # restart the countdown
+
+        def on_pl_shuffle(self, btn):
+            self.cfg["playlist"]["shuffle"] = btn.get_active()
+            self.pl_save()
+
+        def on_pl_add_selected(self, _btn):
+            if self.cfg["video"]:
+                self.pl_add(self.cfg["video"])
+
+        def on_pl_clear(self, _btn):
+            self.cfg["playlist"]["items"] = []
+            self.pl_save()
+
+        def on_pl_next(self, _btn):
+            if not playlist_on(self.cfg):
+                self.pl_status.set_text("Turn the playlist on and add two or more wallpapers first.")
+                return
+            save_config(self.cfg)
+            self.cfg["active"] = True
+            save_config(self.cfg)
+            key = playlist_tick(force=True)
+            if key:
+                self.status.set_text("Playlist: " + self.pl_title(key))
+            self.pl_refresh()
+
+        def pl_poll(self):
+            """Rotate when it is time, even if the background watcher is not running."""
+            if playlist_on(self.cfg) and self.cfg["active"]:
+                key = playlist_tick()
+                if key:
+                    self.status.set_text("Playlist: " + self.pl_title(key))
+                    self.pl_refresh()
+            return True
+
         def on_tile_menu(self, _gesture, _n, x, y, item, cell):
             """Right-click on an installed wallpaper, as in Wallpaper Engine."""
             wid = workshop_id_of(item["key"])
             folder = item["key"] if os.path.isdir(item["key"]) else os.path.dirname(item["key"])
             pop = Gtk.Popover(has_arrow=False, halign=Gtk.Align.START)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            entries = [("Open folder", lambda: Gio.AppInfo.launch_default_for_uri(
+            in_list = item["key"] in self.cfg["playlist"]["items"]
+            entries = [("Remove from playlist" if in_list else "Add to playlist",
+                        lambda: self.pl_remove(item["key"]) if in_list else self.pl_add(item["key"])),
+                       ("Open folder", lambda: Gio.AppInfo.launch_default_for_uri(
                             GLib.filename_to_uri(folder, None), None))]
             if wid:
                 entries = [("Unsubscribe", lambda: self.unsubscribe(item["key"])),
@@ -2352,6 +2996,8 @@ def main_gui():
         def on_start(self, _btn):
             self.cfg["active"] = True
             self.collect()
+            if playlist_on(self.cfg):
+                playlist_pin(self.cfg, self.cfg["video"])
             err = start_wallpaper(self.cfg)
             self.error = bool(err)
             if err:
