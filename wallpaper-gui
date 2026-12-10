@@ -169,6 +169,8 @@ DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
             "sort": "name",           # order of the Installed tab: one of SORTS
             # Background playlist: wallpapers that take turns. items are wallpaper keys.
             "playlist": {"items": [], "minutes": 30, "shuffle": False, "enabled": False},
+            # Look of the window: mode (dark, light, black or system) and accent colour
+            "theme": {"mode": "dark", "accent": "#ff6a2b"},
             # True while a wallpaper is meant to be showing; the watcher keeps it that way
             "active": False}
 TWEAK_DEFAULTS = {"fit": "fill", "scale": 100, "x": 0, "y": 0, "fliph": False, "flipv": False,
@@ -200,6 +202,7 @@ def load_config():
         cfg["props"] = {}
     if not isinstance(cfg["workshop"], dict):
         cfg["workshop"] = {}
+    cfg["theme"] = {**DEFAULTS["theme"], **(cfg["theme"] if isinstance(cfg["theme"], dict) else {})}
     cfg["playlist"] = {**DEFAULTS["playlist"],
                        **(cfg["playlist"] if isinstance(cfg["playlist"], dict) else {})}
     return cfg
@@ -994,42 +997,186 @@ def main_watch(apply_now):
 
 # ---- window ---------------------------------------------------------------
 CSS = """
-window { background: #1a1c22; color: #e6e9ef; }
-.topbar, .bottombar { background: #121419; padding: 8px 12px; }
-.sidebar { background: #22252d; padding: 12px; }
-.heading { font-size: 1.25em; font-weight: bold; }
-.wp-title { font-size: 1.1em; font-weight: bold; }
-.section { font-weight: bold; color: #7fb2ff; margin-top: 10px; }
-.dim { color: #9aa3b2; }
+window { background: $bg; color: $text; }
+label { color: inherit; }
+.dim { color: $dim; }
+.heading { font-size: 1.3em; font-weight: 800; }
+.wp-title { font-size: 1.05em; font-weight: 700; }
+.section { font-weight: 700; color: $accent_soft; margin-top: 12px; letter-spacing: 0.3px; }
+.prop-heading { font-weight: 700; margin-top: 8px; }
+
+/* bars */
+.topbar { background: $bar; padding: 10px 14px; border-bottom: 1px solid $border; }
+.bottombar { background: $bar; padding: 10px 14px; border-top: 1px solid $border; }
+.selbar { background: $surface; padding: 8px 14px; border-radius: 12px; margin: 8px 12px 0 12px; }
+
+/* tabs as a segmented control */
+.tabbar { background: $surface; border-radius: 999px; padding: 3px; }
+.tabbar .tab { font-weight: 700; padding: 5px 18px; border-radius: 999px; background: transparent;
+               border: none; box-shadow: none; color: $dim; min-height: 0; }
+.tabbar .tab:hover { color: $text; background: $hover; }
+.tabbar .tab:checked { color: $on_accent; background: linear-gradient(135deg, $accent, $accent2);
+                       box-shadow: 0 2px 10px rgba($accent_rgb, 0.35); }
+
+/* controls */
+button { border-radius: 10px; background: $surface; border: 1px solid $border;
+         box-shadow: none; padding: 5px 13px; color: $text; }
+button:hover { background: $surface2; }
+button:active { background: $surface3; }
+button:disabled { opacity: 0.45; }
+button.flat { background: transparent; border-color: transparent; }
+button.flat:hover { background: $hover; }
+button.suggested-action {
+  background: linear-gradient(135deg, $accent, $accent2); border: none; color: $on_accent; font-weight: 700;
+  box-shadow: 0 3px 12px rgba($accent_rgb, 0.3); }
+button.suggested-action:hover { background: linear-gradient(135deg, $accent_hi, $accent); }
+button.destructive-action { background: #b3263a; border: none; color: white; font-weight: 700; }
+button.destructive-action:hover { background: #c93046; }
+entry, searchentry, dropdown > button, spinbutton { border-radius: 10px; background: $surface;
+         border: 1px solid $border; box-shadow: none; color: $text; }
+entry:focus-within, searchentry:focus-within { border-color: $accent; box-shadow: 0 0 0 2px rgba($accent_rgb, 0.25); }
+switch { background: $surface3; border-radius: 999px; border: none; }
+switch:checked { background: $accent; }
+switch slider { border-radius: 999px; background: white; border: none; }
+check, radio { border-radius: 6px; background: $surface; border: 1px solid $border_strong; }
+check:checked, radio:checked { background: $accent; border-color: $accent; color: $on_accent; }
+scale trough { background: $surface3; border-radius: 999px; min-height: 5px; }
+scale highlight { background: $accent; border-radius: 999px; }
+scale slider { background: white; border-radius: 999px; min-width: 16px; min-height: 16px; border: none; }
+scrollbar { background: transparent; }
+scrollbar slider { min-width: 6px; min-height: 6px; border-radius: 999px; background: $scroll; }
+scrollbar slider:hover { background: $scroll_hover; }
+separator { background: $border; min-height: 1px; }
+tooltip, tooltip.background { background: $surface3; color: $text; border-radius: 8px; }
+popover > contents { background: $pop; color: $text; border-radius: 16px; border: 1px solid $border;
+                     box-shadow: 0 10px 30px $shadow; }
+popover button.flat { border-radius: 8px; }
+dropdown popover listview, dropdown popover list { background: transparent; }
+
+/* side panel */
+.sidebar { background: $side; padding: 14px; border-left: 1px solid $border; }
+.preview { background: #000000; border-radius: 14px; box-shadow: 0 6px 20px $shadow; }
+
+/* wallpaper tiles */
 flowbox { background: transparent; }
-flowboxchild { padding: 3px; border-radius: 6px; }
-flowboxchild:hover { background: #2f3440; }
-flowboxchild:selected { background: #3a8ee6; }
-.thumb-title { background: linear-gradient(transparent, rgba(0, 0, 0, 0.88));
-               color: white; padding: 16px 6px 5px 6px; font-size: 0.85em; }
-.badge { background: rgba(0, 0, 0, 0.7); color: #cfd6e4; font-size: 0.75em;
-         padding: 1px 6px; margin: 4px; border-radius: 4px; }
-.preview { background: #000000; border-radius: 6px; }
-.prop-heading { font-weight: bold; margin-top: 6px; }
-.tab { font-weight: bold; padding: 4px 16px; }
-.mark { background: rgba(30, 110, 60, 0.92); color: white; }
-.selbar { background: #2b2f3a; padding: 6px 12px; }
-flowboxchild.picked { background: #d9534f; }
-.picked-mark { background: #d9534f; color: white; font-weight: bold; }
-.filter-pop { padding: 14px; }
-.filter-card { background: #22252d; border-radius: 10px; padding: 10px 12px;
+flowboxchild { padding: 1px; border-radius: 16px; border: 2px solid transparent; }
+flowboxchild:hover { background: $hover; }
+flowboxchild:selected { background: rgba($accent_rgb, 0.14); border-color: $accent; }
+flowboxchild.picked { background: rgba(217,83,79,0.22); border-color: #d9534f; }
+.tile { border-radius: 12px; }
+.thumb-title { background: linear-gradient(transparent, rgba(0,0,0,0.9)); color: white;
+               padding: 22px 8px 7px 8px; font-size: 0.85em; font-weight: 600; }
+.badge { background: rgba(10,12,18,0.72); color: #e3e8f3; font-size: 0.72em; font-weight: 600;
+         padding: 2px 8px; margin: 6px; border-radius: 999px; }
+.mark { background: linear-gradient(135deg, #1f9d55, #15803d); color: white; }
+.picked-mark { background: #d9534f; color: white; font-weight: 700; }
+
+/* filter menu */
+.filter-pop { padding: 16px; }
+.filter-card { background: $surface; border-radius: 12px; padding: 10px 14px;
                border-left: 3px solid transparent; }
-.filter-card.changed { border-left-color: #7fb2ff; }
-.filter-title { font-weight: bold; }
-.filter-count { color: #9aa3b2; font-size: 0.85em; }
-.linkbtn { color: #7fb2ff; min-height: 0; padding: 0 8px; font-size: 0.85em; }
-.chips flowboxchild { padding: 2px; }
+.filter-card.changed { border-left-color: $accent; }
+.filter-title { font-weight: 700; }
+.filter-count { color: $dim; font-size: 0.85em; }
+.linkbtn { color: $accent_soft; min-height: 0; padding: 1px 9px; font-size: 0.85em; font-weight: 600; }
+.chips flowboxchild { padding: 2px; border: none; }
 .chips flowboxchild:hover { background: transparent; }
-.chip { padding: 3px 13px; min-height: 0; border-radius: 999px; background: #2b2f3a;
-        border: 1px solid #3a4050; color: #cfd6e4; box-shadow: none; }
-.chip:hover { background: #353b49; }
-.chip:checked { background: #3a8ee6; border-color: #3a8ee6; color: white; }
+.chip { padding: 4px 14px; min-height: 0; border-radius: 999px; background: $surface2;
+        border: 1px solid transparent; color: $chip_text; box-shadow: none; }
+.chip:hover { background: $surface3; }
+.chip:checked { background: linear-gradient(135deg, $accent, $accent2); color: $on_accent; font-weight: 600; }
+
+/* theme menu */
+.swatch { min-width: 26px; min-height: 26px; padding: 0; border-radius: 999px;
+          border: 2px solid transparent; box-shadow: none; }
+.swatch.on { border-color: $text; }
 """
+
+# ---- theme ----------------------------------------------------------------
+THEME_MODES = [("dark", "Dark"), ("light", "Light"), ("black", "Black"), ("system", "Auto")]
+THEME_ACCENTS = [("Ember", "#ff6a2b"), ("Crimson", "#e5334f"), ("Amber", "#f5a524"),
+                 ("Emerald", "#1fb67a"), ("Ocean", "#2f8bff"), ("Violet", "#8b5cf6"),
+                 ("Rose", "#ec4899")]
+THEME_DEFAULT = {"mode": "dark", "accent": "#ff6a2b"}
+_PALETTES = {
+    "dark": dict(bg="#0f1117", bar="#12151c", side="#13161d", pop="#171a22", surface="#1e222d",
+                 surface2="#272c39", surface3="#30364a", text="#e9ecf3", dim="#8d96aa",
+                 chip_text="#c5ccdc", border="rgba(255,255,255,0.07)", border_strong="rgba(255,255,255,0.18)",
+                 hover="rgba(255,255,255,0.06)", scroll="rgba(255,255,255,0.2)",
+                 scroll_hover="rgba(255,255,255,0.38)", shadow="rgba(0,0,0,0.5)", dark=True),
+    "black": dict(bg="#000000", bar="#000000", side="#050506", pop="#0c0d10", surface="#14161b",
+                  surface2="#1d2027", surface3="#272b35", text="#f1f3f8", dim="#8a92a5",
+                  chip_text="#c5ccdc", border="rgba(255,255,255,0.09)", border_strong="rgba(255,255,255,0.2)",
+                  hover="rgba(255,255,255,0.07)", scroll="rgba(255,255,255,0.22)",
+                  scroll_hover="rgba(255,255,255,0.4)", shadow="rgba(0,0,0,0.7)", dark=True),
+    "light": dict(bg="#f3f4f8", bar="#ffffff", side="#fafbfd", pop="#ffffff", surface="#e7e9f0",
+                  surface2="#dcdfe9", surface3="#cfd3e0", text="#1b1e27", dim="#5f677a",
+                  chip_text="#2c3140", border="rgba(0,0,0,0.09)", border_strong="rgba(0,0,0,0.25)",
+                  hover="rgba(0,0,0,0.06)", scroll="rgba(0,0,0,0.25)", scroll_hover="rgba(0,0,0,0.45)",
+                  shadow="rgba(30,40,70,0.22)", dark=False),
+}
+
+
+def _hex_rgb(h):
+    h = h.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _rgb_hex(r, g, b):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, round(v))) for v in (r, g, b))
+
+
+def _mix(a, b, t):
+    return tuple(x + (y - x) * t for x, y in zip(a, b))
+
+
+def valid_hex(value, fallback=THEME_DEFAULT["accent"]):
+    return value if isinstance(value, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", value) else fallback
+
+
+def system_prefers_dark():
+    """The desktop's light/dark choice, from the settings portal. Dark when it cannot be read."""
+    try:
+        from gi.repository import Gio, GLib
+        proxy = Gio.DBusProxy.new_for_bus_sync(
+            Gio.BusType.SESSION, Gio.DBusProxyFlags.DO_NOT_LOAD_PROPERTIES, None,
+            "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings", None)
+        reply = proxy.call_sync("Read", GLib.Variant("(ss)", ("org.freedesktop.appearance", "color-scheme")),
+                                Gio.DBusCallFlags.NONE, 500, None)
+        return reply.unpack()[0] != 2          # 1 dark, 2 light, 0 no preference
+    except Exception:
+        return True
+
+
+def theme_palette(theme, system_dark=True):
+    """Every colour the stylesheet uses, from the saved mode and accent colour."""
+    mode = theme.get("mode", "dark")
+    if mode == "system":
+        mode = "dark" if system_dark else "light"
+    pal = dict(_PALETTES.get(mode, _PALETTES["dark"]))
+    acc = _hex_rgb(valid_hex(theme.get("accent")))
+    import colorsys
+    h, s_, v = colorsys.rgb_to_hsv(*(c / 255 for c in acc))
+    second = colorsys.hsv_to_rgb((h - 0.035) % 1.0, min(1.0, s_ * 1.05), max(0.0, v * 0.92))
+    pal["accent"] = _rgb_hex(*acc)
+    pal["accent2"] = _rgb_hex(*(c * 255 for c in second))
+    pal["accent_hi"] = _rgb_hex(*_mix(acc, (255, 255, 255), 0.18))
+    pal["accent_soft"] = _rgb_hex(*_mix(acc, (255, 255, 255) if pal["dark"] else (0, 0, 0), 0.35 if pal["dark"] else 0.25))
+    pal["accent_rgb"] = "%d,%d,%d" % acc
+    lum = (0.299 * acc[0] + 0.587 * acc[1] + 0.114 * acc[2]) / 255
+    pal["on_accent"] = "#1a1208" if lum > 0.68 else "#ffffff"
+    return pal
+
+
+def build_css(theme, system_dark=True):
+    import string
+    pal = theme_palette(theme, system_dark)
+    css = string.Template(CSS).substitute(pal)
+    for i, (_name, colour) in enumerate(THEME_ACCENTS):       # one rule per accent swatch
+        css += f"\nbutton.swatch-{i} {{ background: {colour}; }}"
+    return css, pal["dark"]
+
 TEX_W, TEX_H = 480, 270              # thumbnails are stored at this size, then scaled down
 SIDE_W = 330
 PREVIEW_W, PREVIEW_H = 304, 171      # 16:9 box in the side panel
@@ -1159,8 +1306,8 @@ def main_gui():
             # ---- top bar: heading, search, library buttons ----
             bar = Gtk.Box(spacing=10)
             bar.add_css_class("topbar")
-            tabs = Gtk.Box()
-            tabs.add_css_class("linked")
+            tabs = Gtk.Box(spacing=2, valign=Gtk.Align.CENTER)
+            tabs.add_css_class("tabbar")
             self.tab_installed = Gtk.ToggleButton(label="Installed", active=True)
             self.tab_workshop = Gtk.ToggleButton(label="Workshop", group=self.tab_installed)
             self.tab_discover = Gtk.ToggleButton(label="Discover", group=self.tab_installed)
@@ -1214,6 +1361,12 @@ def main_gui():
                                       tooltip_text="Add folders, rescan, or open a file"))
             self.ws_tools = Gtk.Box(spacing=8, hexpand=True, visible=False)
             bar.append(self.ws_tools)
+            self.bar_gap = Gtk.Box(hexpand=True, visible=False)   # keeps Theme at the right on Discover
+            bar.append(self.bar_gap)
+            self.theme_btn = Gtk.MenuButton(label="Theme", popover=self.build_theme(),
+                                            tooltip_text="Colours and light or dark mode")
+            bar.append(self.theme_btn)
+            self.connect("notify::is-active", self.on_theme_focus)
             root.append(bar)
             self.add_shortcuts()
 
@@ -1420,6 +1573,8 @@ def main_gui():
                 cell = Gtk.Overlay(tooltip_text=item["title"],
                                    halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
                 cell.set_size_request(w, h)
+                cell.add_css_class("tile")
+                cell.set_overflow(Gtk.Overflow.HIDDEN)       # round the picture's corners
                 cell.set_child(pic)
                 self.cells.append((cell, pic))
                 title = Gtk.Label(label=item["title"], xalign=0, ellipsize=3,
@@ -1915,6 +2070,7 @@ def main_gui():
             self.ws_left.set_visible_child_name("discover" if dis else "browse")
             self.lib_tools.set_visible(not (ws or dis))
             self.ws_tools.set_visible(ws)
+            self.bar_gap.set_visible(dis)
             if ws and not self.ws_items and not self.ws_busy:
                 self.ws_reload()
             if dis and self.dis_stale:
@@ -1926,7 +2082,7 @@ def main_gui():
 
         def ws_reload(self):
             """Start a new search with the current text and filters."""
-            if not self.ws_ready:
+            if not self.ws_ready or getattr(self, "ws_quiet", False):
                 return
             self.ws_gen += 1
             self.ws_page = self.ws_pages = 0
@@ -2012,6 +2168,8 @@ def main_gui():
             more.connect("pressed", lambda _g, n, _x, _y, wid=it["id"]: n == 2 and self.open_workshop(
                 WORKSHOP_ITEM + wid))
             cell.add_controller(more)
+            cell.add_css_class("tile")
+            cell.set_overflow(Gtk.Overflow.HIDDEN)
             cell.set_size_request(WS_TILE, WS_TILE)
             cell.set_child(pic)
             title = Gtk.Label(label=it["title"], xalign=0, ellipsize=3,
@@ -2084,7 +2242,7 @@ def main_gui():
                 strip = Gtk.Box(spacing=6)
                 note = label("Loading…", "dim")
                 strip.append(note)
-                self.dis_rows.append(self.dis_make_row(title, strip))
+                self.dis_rows.append(self.dis_make_row(title, strip, sort, days, extra))
 
                 def work(strip=strip, note=note, sort=sort, days=days, tags=tags):
                     try:
@@ -2094,6 +2252,24 @@ def main_gui():
                     GLib.idle_add(self.dis_fill, gen, strip, note, result, err)
                 threading.Thread(target=work, daemon=True).start()
 
+        def dis_view_more(self, sort, days, extra):
+            """Open the whole list behind a Discover row in the Workshop tab."""
+            self.ws_quiet = True                  # change several controls, then search once
+            try:
+                self.ws_sort.set_selected(next(i for i, (v, _t) in enumerate(WS_SORTS) if v == sort))
+                self.ws_days.set_selected(next((i for i, (v, _t) in enumerate(WS_DAYS) if v == days), 1))
+                self.ws_days.set_visible(sort == "trend")
+                if self.ws_search.get_text():
+                    self.ws_search.set_text("")
+                if extra:                         # a scenes, videos or web row
+                    wanted = self.ws_ticked()
+                    wanted["type"] = [extra]
+                    self.set_filters(wanted)
+            finally:
+                self.ws_quiet = False
+            self.tab_workshop.set_active(True)
+            self.ws_reload()
+
         def dis_wheel(self, ctl, _dx, dy):
             if ctl.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK:
                 return False                       # let the row scroll sideways
@@ -2101,10 +2277,15 @@ def main_gui():
             adj.set_value(adj.get_value() + dy * adj.get_page_size() ** (2 / 3))
             return True
 
-        def dis_make_row(self, title, strip):
+        def dis_make_row(self, title, strip, sort, days, extra):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             head = Gtk.Box(spacing=4)
             head.append(label(title, "wp-title", hexpand=True))
+            more = Gtk.Button(label="View more ›", tooltip_text="Browse all of these in the Workshop tab")
+            more.add_css_class("flat")
+            more.add_css_class("linkbtn")
+            more.connect("clicked", lambda _b: self.dis_view_more(sort, days, extra))
+            head.append(more)
             scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER,
                                         hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
             scroll.set_child(strip)
@@ -2543,6 +2724,96 @@ def main_gui():
             self.ws_queue = list(jobs[1:])
             self.ws_batch = len(jobs)
             self.ws_action(*jobs[0])
+
+        # ---- theme ----
+        def build_theme(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.add_css_class("filter-pop")
+            box.set_size_request(340, -1)
+            box.append(label("Appearance", "heading"))
+            box.append(label("Pick a mode and an accent colour.", "dim"))
+            box.append(label("Mode", "section"))
+            modes = Gtk.Box(spacing=2, halign=Gtk.Align.START)
+            modes.add_css_class("tabbar")
+            self.theme_modes, first = {}, None
+            for key, text in THEME_MODES:
+                b = Gtk.ToggleButton(label=text, group=first)
+                first = first or b
+                b.add_css_class("tab")
+                b.set_active(self.cfg["theme"]["mode"] == key)
+                b.connect("toggled", self.on_theme_mode, key)
+                modes.append(b)
+                self.theme_modes[key] = b
+            box.append(modes)
+            box.append(label("Accent colour", "section"))
+            swatches = Gtk.Box(spacing=8)
+            self.theme_swatches = []
+            for i, (name, colour) in enumerate(THEME_ACCENTS):
+                b = Gtk.Button(tooltip_text=name)
+                b.add_css_class("swatch")
+                b.add_css_class(f"swatch-{i}")
+                b.connect("clicked", self.on_theme_accent, colour)
+                swatches.append(b)
+                self.theme_swatches.append((b, colour))
+            box.append(swatches)
+            row = Gtk.Box(spacing=10)
+            row.append(label("Custom colour", hexpand=True))
+            dialog = Gtk.ColorDialog(with_alpha=False, title="Accent colour")
+            self.theme_custom = Gtk.ColorDialogButton(dialog=dialog)
+            rgba = Gdk.RGBA()
+            rgba.parse(valid_hex(self.cfg["theme"]["accent"]))
+            self.theme_custom.set_rgba(rgba)
+            self.theme_custom.connect("notify::rgba", self.on_theme_custom)
+            row.append(self.theme_custom)
+            box.append(row)
+            reset = Gtk.Button(label="Back to default", halign=Gtk.Align.START,
+                               tooltip_text="Dark mode with the orange accent")
+            reset.connect("clicked", self.on_theme_reset)
+            box.append(reset)
+            self.theme_mark()
+            return Gtk.Popover(child=box)
+
+        def theme_mark(self):
+            accent = valid_hex(self.cfg["theme"]["accent"]).lower()
+            for b, colour in self.theme_swatches:
+                (b.add_css_class if colour == accent else b.remove_css_class)("on")
+
+        def theme_apply(self):
+            save_config(self.cfg)
+            self.get_application().apply_theme(self.cfg["theme"])
+            self.theme_mark()
+
+        def on_theme_mode(self, btn, key):
+            if btn.get_active() and self.cfg["theme"]["mode"] != key:
+                self.cfg["theme"]["mode"] = key
+                self.theme_apply()
+
+        def on_theme_accent(self, _btn, colour):
+            self.cfg["theme"]["accent"] = colour
+            rgba = Gdk.RGBA()
+            rgba.parse(colour)
+            self.theme_custom.set_rgba(rgba)
+            self.theme_apply()
+
+        def on_theme_custom(self, btn, _p):
+            c = btn.get_rgba()
+            colour = "#%02x%02x%02x" % (round(c.red * 255), round(c.green * 255), round(c.blue * 255))
+            if colour != self.cfg["theme"]["accent"].lower():
+                self.cfg["theme"]["accent"] = colour
+                self.theme_apply()
+
+        def on_theme_reset(self, _btn):
+            self.cfg["theme"] = dict(DEFAULTS["theme"])
+            self.theme_modes["dark"].set_active(True)
+            rgba = Gdk.RGBA()
+            rgba.parse(self.cfg["theme"]["accent"])
+            self.theme_custom.set_rgba(rgba)
+            self.theme_apply()
+
+        def on_theme_focus(self, *_a):
+            """In Auto mode, follow the desktop when the window comes back to the front."""
+            if self.is_active() and self.cfg["theme"]["mode"] == "system":
+                self.get_application().apply_theme(self.cfg["theme"])
 
         def add_shortcuts(self):
             """Ctrl+F searches the tab you are on; Ctrl+1, 2, 3 switch tabs."""
@@ -3076,16 +3347,21 @@ def main_gui():
 
         def do_startup(self):
             Gtk.Application.do_startup(self)
+            self.provider = Gtk.CssProvider()
+            Gtk.StyleContext.add_provider_for_display(
+                Gdk.Display.get_default(), self.provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            self.apply_theme(load_config()["theme"])
+
+        def apply_theme(self, theme):
+            """Restyle the whole window from a theme ({"mode": ..., "accent": ...})."""
+            css, dark = build_css(theme, system_prefers_dark() if theme.get("mode") == "system" else True)
             settings = Gtk.Settings.get_default()
             if settings:
-                settings.set_property("gtk-application-prefer-dark-theme", True)
-            provider = Gtk.CssProvider()
-            if hasattr(provider, "load_from_string"):
-                provider.load_from_string(CSS)
+                settings.set_property("gtk-application-prefer-dark-theme", dark)
+            if hasattr(self.provider, "load_from_string"):
+                self.provider.load_from_string(css)
             else:
-                provider.load_from_data(CSS.encode())
-            Gtk.StyleContext.add_provider_for_display(
-                Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+                self.provider.load_from_data(css.encode())
 
         def do_activate(self):
             win = self.get_active_window()
