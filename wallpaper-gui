@@ -1167,6 +1167,9 @@ def main_gui():
             for b in (self.tab_installed, self.tab_workshop, self.tab_discover):
                 b.add_css_class("tab")
                 tabs.append(b)
+            self.tab_installed.set_tooltip_text("Your wallpapers (Ctrl+1)")
+            self.tab_workshop.set_tooltip_text("Browse and search the whole Workshop (Ctrl+2)")
+            self.tab_discover.set_tooltip_text("Fresh picks to try (Ctrl+3)")
             self.tab_workshop.connect("toggled", self.on_tab)
             self.tab_discover.connect("toggled", self.on_tab)
             bar.append(tabs)
@@ -1195,15 +1198,24 @@ def main_gui():
             top.append(self.pl_btn)
             self.pl_label()
             GLib.timeout_add_seconds(10, self.pl_poll)
-            for text, handler in (("Add folder…", self.on_add_folder),
-                                  ("Rescan", lambda _b: self.rescan()),
-                                  ("Open file…", self.on_browse)):
-                b = Gtk.Button(label=text)
-                b.connect("clicked", handler)
-                top.append(b)
+            lib_pop = Gtk.Popover()
+            lib_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            for text, handler, tip in (
+                    ("Add folder…", self.on_add_folder, "Look for wallpapers in another folder"),
+                    ("Rescan", lambda _b: self.rescan(), "Look for new or removed wallpapers"),
+                    ("Open file…", self.on_browse, "Play a video file that is not in your library")):
+                b = Gtk.Button(label=text, tooltip_text=tip)
+                b.add_css_class("flat")
+                b.get_child().set_xalign(0)
+                b.connect("clicked", lambda _b, h=handler, pop=lib_pop: (pop.popdown(), h(_b)))
+                lib_box.append(b)
+            lib_pop.set_child(lib_box)
+            top.append(Gtk.MenuButton(label="Library", popover=lib_pop,
+                                      tooltip_text="Add folders, rescan, or open a file"))
             self.ws_tools = Gtk.Box(spacing=8, hexpand=True, visible=False)
             bar.append(self.ws_tools)
             root.append(bar)
+            self.add_shortcuts()
 
             # ---- middle: gallery on the left, properties on the right ----
             self.pages = Gtk.Stack(vexpand=True)
@@ -1742,20 +1754,21 @@ def main_gui():
             self.ws_preview.set_size_request(PREVIEW_W, PREVIEW_W)
             self.ws_preview.add_css_class("preview")
             side.append(self.ws_preview)
-            self.ws_title = label("Pick a wallpaper", "wp-title", wrap=True, max_width_chars=26)
+            self.ws_title = label("Select a wallpaper", "wp-title", wrap=True, max_width_chars=26)
             self.ws_title.set_selectable(True)
             side.append(self.ws_title)
-            self.ws_meta = label(css="dim", wrap=True, max_width_chars=34)
+            self.ws_meta = label("Click any wallpaper to see its details here, then subscribe.",
+                                 css="dim", wrap=True, max_width_chars=34)
             side.append(self.ws_meta)
             self.ws_tags = label(css="dim", wrap=True, max_width_chars=34)
             side.append(self.ws_tags)
-            self.ws_button = Gtk.Button(label="Subscribe", sensitive=False)
+            self.ws_button = Gtk.Button(label="Subscribe", sensitive=False, visible=False)
             self.ws_button.connect("clicked", self.on_ws_button)
             side.append(self.ws_button)
             self.ws_apply = Gtk.Button(label="Use as wallpaper", visible=False)
             self.ws_apply.connect("clicked", self.on_ws_apply)
             side.append(self.ws_apply)
-            self.ws_page_btn = Gtk.Button(label="Description and comments…", sensitive=False,
+            self.ws_page_btn = Gtk.Button(label="Description and comments…", sensitive=False, visible=False,
                                           tooltip_text="Open this wallpaper's Workshop page")
             self.ws_page_btn.add_css_class("flat")
             self.ws_page_btn.connect("clicked", lambda _b: self.ws_selected and self.open_workshop(
@@ -2045,6 +2058,7 @@ def main_gui():
                                     margin_top=8, margin_bottom=16, margin_start=14, margin_end=14)
             scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
             scroll.set_child(self.dis_rows)
+            self.dis_scroll = scroll
             outer.append(scroll)
             return outer
 
@@ -2075,6 +2089,13 @@ def main_gui():
                     GLib.idle_add(self.dis_fill, gen, strip, note, result, err)
                 threading.Thread(target=work, daemon=True).start()
 
+        def dis_wheel(self, ctl, _dx, dy):
+            if ctl.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK:
+                return False                       # let the row scroll sideways
+            adj = self.dis_scroll.get_vadjustment()
+            adj.set_value(adj.get_value() + dy * adj.get_page_size() ** (2 / 3))
+            return True
+
         def dis_make_row(self, title, strip):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             head = Gtk.Box(spacing=4)
@@ -2082,7 +2103,14 @@ def main_gui():
             scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER,
                                         hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
             scroll.set_child(strip)
-            scroll.set_min_content_height(WS_TILE + 22)
+            scroll.set_propagate_natural_height(True)
+            scroll.set_size_request(-1, WS_TILE + 22)
+            # The mouse wheel scrolls the whole page, as on the other tabs. A row scrolls sideways
+            # with Shift+wheel, a touchpad swipe, or its arrow buttons.
+            wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
+            wheel.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+            wheel.connect("scroll", self.dis_wheel)
+            scroll.add_controller(wheel)
             for text, sign in (("‹", -1), ("›", 1)):
                 b = Gtk.Button(label=text)
                 b.add_css_class("flat")
@@ -2106,6 +2134,7 @@ def main_gui():
                 click.connect("released", lambda _g, _n, _x, _y, it=it: self.ws_show(it))
                 cell.add_controller(click)
                 cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+                strip.append(cell)
                 self.dis_tiles.append({"pic": pic, "mark": mark, "item": it})
                 self.ws_mark(it["id"])
                 self.ws_pool.submit(self.dis_thumb_job, it, gen)
@@ -2178,6 +2207,8 @@ def main_gui():
             for css, on in (("suggested-action", not state), ("destructive-action", bool(state))):
                 (self.ws_button.add_css_class if on else self.ws_button.remove_css_class)(css)
             self.ws_button.set_sensitive(self.ws_job is None)
+            self.ws_button.set_visible(True)
+            self.ws_page_btn.set_visible(True)
             self.ws_apply.set_visible(state == "installed")
             self.ws_page_btn.set_sensitive(True)
             if not keep_status:
@@ -2507,6 +2538,21 @@ def main_gui():
             self.ws_queue = list(jobs[1:])
             self.ws_batch = len(jobs)
             self.ws_action(*jobs[0])
+
+        def add_shortcuts(self):
+            """Ctrl+F searches the tab you are on; Ctrl+1, 2, 3 switch tabs."""
+            def search(*_a):
+                (self.ws_search if self.tab_workshop.get_active() else self.search).grab_focus()
+                return True
+            ctl = Gtk.ShortcutController()
+            ctl.set_scope(Gtk.ShortcutScope.LOCAL)
+            for keys, fn in (("<Control>f", search),
+                             ("<Control>1", lambda *_a: self.tab_installed.set_active(True) or True),
+                             ("<Control>2", lambda *_a: self.tab_workshop.set_active(True) or True),
+                             ("<Control>3", lambda *_a: self.tab_discover.set_active(True) or True)):
+                ctl.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(keys),
+                                                  Gtk.CallbackAction.new(fn)))
+            self.add_controller(ctl)
 
         # ---- playlist ----
         def build_playlist(self):
@@ -2981,7 +3027,13 @@ def main_gui():
                 + (f"\n{human_count(self.subs_of(item))} subscribers" if self.subs_of(item) else "")
                 if item else "")
             if not self.error:
-                self.status.set_text("Wallpaper is " + ("running" if is_running() else "stopped"))
+                if is_running():
+                    now = playlist_effective(self.cfg)["video"]
+                    self.status.set_text("Playing: " + next(
+                        (i["title"] for i in self.items if i["key"] == now), os.path.basename(now))
+                        if now else "Wallpaper is running")
+                else:
+                    self.status.set_text("Wallpaper is stopped")
             return True
 
         def collect(self):
