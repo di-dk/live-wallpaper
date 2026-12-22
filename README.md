@@ -21,6 +21,9 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
   your filter choices are remembered
 - Subscribe and unsubscribe with one click, from the Workshop tab or by right-clicking an installed
   wallpaper. Unsubscribing deletes the wallpaper's files from your computer straight away
+- Download progress for every wallpaper you subscribe to: a bar and percentage on its tile, size,
+  speed and time left in the side panel, and a Downloads menu in the top bar with one combined bar
+  for the whole batch plus a row for each wallpaper
 - Select mode: tick several installed wallpapers and unsubscribe from all of them at once
 - A Discover tab with rows of fresh picks (trending, most subscribed, top rated, newest, and more),
   using the same filters and the same subscribe panel as the Workshop tab

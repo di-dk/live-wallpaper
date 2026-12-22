@@ -155,6 +155,8 @@ try { success = (await r.json()).success; } catch (e) {}
 return JSON.stringify({status: r.status, success: success});
 """
 DEFAULT_LIBRARY = os.path.expanduser("~/.steam/steam/steamapps/workshop/content")
+# where Steam keeps a Workshop wallpaper while it is still downloading it
+WS_DOWNLOADS = os.path.join(os.path.dirname(DEFAULT_LIBRARY), "downloads", WORKSHOP_APP)
 VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v")
 IMAGE_EXT = (".gif", ".jpg", ".jpeg", ".png", ".webp")
 THUMB_W, THUMB_H = 256, 144          # 16:9 cell; other shapes are letterboxed inside it
@@ -524,6 +526,7 @@ def fetch_workshop_info(ids):
         for d in found:
             if isinstance(d, dict) and d.get("result") == 1:
                 out[str(d.get("publishedfileid"))] = {
+                    "title": str(d.get("title") or ""), "size": int(d.get("file_size") or 0),
                     "subs": int(d.get("lifetime_subscriptions") or d.get("subscriptions") or 0),
                     "time": time.time()}
     return out
@@ -546,6 +549,33 @@ def human_size(n):
         if n < 1024 or unit == "GB":
             return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
         n /= 1024
+
+
+def human_time(seconds):
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{max(seconds, 1)} s"
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600} h {seconds % 3600 // 60} min"
+
+
+def download_state(wid):
+    """What Steam has on disk for a wallpaper it is downloading: (bytes, time of last write)."""
+    total, newest = 0, 0.0
+    for folder, _dirs, files in os.walk(os.path.join(WS_DOWNLOADS, wid)):
+        for name in files:
+            try:
+                st = os.lstat(os.path.join(folder, name))
+            except OSError:
+                continue
+            total += min(st.st_size, st.st_blocks * 512)    # not the part that is only reserved
+            newest = max(newest, st.st_mtime)
+    return total, newest
+
+
+def steam_running():
+    return subprocess.run(["pgrep", "-x", "steam"], capture_output=True).returncode == 0
 
 
 # ---- mpvpaper -------------------------------------------------------------
@@ -1069,6 +1099,16 @@ flowboxchild.picked { background: rgba(217,83,79,0.22); border-color: #d9534f; }
 .badge { background: rgba(10,12,18,0.72); color: #e3e8f3; font-size: 0.72em; font-weight: 600;
          padding: 2px 8px; margin: 6px; border-radius: 999px; }
 .mark { background: linear-gradient(135deg, #1f9d55, #15803d); color: white; }
+.mark.busy { background: linear-gradient(135deg, $accent, $accent2); color: $on_accent; }
+progressbar trough { background: $surface3; border-radius: 999px; min-height: 6px; border: none; }
+progressbar progress { background: linear-gradient(90deg, $accent, $accent2); border-radius: 999px;
+                       min-height: 6px; border: none; }
+.tile-bar trough { background: rgba(0,0,0,0.55); border-radius: 0; min-height: 5px; }
+.tile-bar progress { border-radius: 0; min-height: 5px; }
+.dl-pop { padding: 14px; }
+.dl-row { background: $surface; border-radius: 12px; padding: 9px 12px; }
+.dl-name { font-weight: 600; }
+.small { font-size: 0.85em; }
 .picked-mark { background: #d9534f; color: white; font-weight: 700; }
 
 /* filter menu */
@@ -1282,6 +1322,12 @@ def main_gui():
             self.installed_ids = set()
             self.ws_pending = set()   # subscribed here, Steam has not downloaded them yet
             self.ws_removed = set()   # unsubscribed here, Steam has not removed them yet
+            self.ws_dl = {}           # id -> progress of a download: this batch, finished ones included
+            self.ws_dl_rows = {}      # id -> that download's widgets in the Downloads menu
+            self.ws_cancelled = set() # unsubscribed while downloading; never picked up again
+            self.dl_btn = None
+            self.dl_ticks = 0
+            self.dl_steam = True      # whether Steam was running at the last look
             self.ws_items, self.ws_tiles = [], {}
             self.dis_tiles, self.dis_gen, self.dis_stale = [], 0, True    # the Discover tab
             self.ws_gen = 0           # goes up with every new search; old answers are dropped
@@ -1363,6 +1409,11 @@ def main_gui():
             bar.append(self.ws_tools)
             self.bar_gap = Gtk.Box(hexpand=True, visible=False)   # keeps Theme at the right on Discover
             bar.append(self.bar_gap)
+            self.dl_btn = Gtk.MenuButton(popover=self.build_downloads(), visible=False,
+                                         always_show_arrow=True)
+            self.dl_label = Gtk.Label(width_chars=6)    # fixed width: the bar must not jump about
+            self.dl_btn.set_child(self.dl_label)
+            bar.append(self.dl_btn)
             self.theme_btn = Gtk.MenuButton(label="Theme", popover=self.build_theme(),
                                             tooltip_text="Colours and light or dark mode")
             bar.append(self.theme_btn)
@@ -1532,6 +1583,7 @@ def main_gui():
             self.refresh()
             GLib.timeout_add_seconds(2, self.refresh)
             GLib.timeout_add_seconds(5, self.watch_library)
+            GLib.timeout_add_seconds(1, self.dl_tick)
             GLib.timeout_add(200, self.relayout)
 
         def slider(self, lo, hi, step):
@@ -1561,6 +1613,7 @@ def main_gui():
             self.installed_ids = {workshop_id_of(i["key"]) for i in self.items} - {""}
             self.ws_pending -= self.installed_ids
             self.ws_removed &= self.installed_ids
+            self.dl_sync()
             self.ws_marks()
             w = self.thumb_w or THUMB_W
             h = round(w * 9 / 16)
@@ -1921,6 +1974,11 @@ def main_gui():
             self.ws_button = Gtk.Button(label="Subscribe", sensitive=False, visible=False)
             self.ws_button.connect("clicked", self.on_ws_button)
             side.append(self.ws_button)
+            self.ws_prog = Gtk.ProgressBar(visible=False)
+            self.ws_prog.set_margin_top(4)
+            side.append(self.ws_prog)
+            self.ws_prog_text = label(css="dim", wrap=True, max_width_chars=34, visible=False)
+            side.append(self.ws_prog_text)
             self.ws_apply = Gtk.Button(label="Use as wallpaper", visible=False)
             self.ws_apply.connect("clicked", self.on_ws_apply)
             side.append(self.ws_apply)
@@ -2153,14 +2211,15 @@ def main_gui():
                 pass
 
         def ws_add_tile(self, it):
-            cell, pic, mark = self.ws_make_tile(it)
+            cell, pic, mark, bar = self.ws_make_tile(it)
             self.ws_flow.append(cell)
-            self.ws_tiles[it["id"]] = {"pic": pic, "mark": mark, "item": it}
+            self.ws_tiles[it["id"]] = {"pic": pic, "mark": mark, "bar": bar, "item": it}
             self.ws_mark(it["id"])
             return it
 
         def ws_make_tile(self, it):
-            """One Workshop wallpaper as a square tile: (widget, picture, installed-mark)."""
+            """One Workshop wallpaper as a square tile:
+            (widget, picture, installed-mark, download bar)."""
             pic = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False)
             pic.set_size_request(WS_TILE, WS_TILE)
             cell = Gtk.Overlay(tooltip_text=it["title"] + "\nDouble-click to open its Workshop page")
@@ -2185,7 +2244,10 @@ def main_gui():
             mark.add_css_class("badge")
             mark.add_css_class("mark")
             cell.add_overlay(mark)
-            return cell, pic, mark
+            bar = Gtk.ProgressBar(valign=Gtk.Align.END, halign=Gtk.Align.FILL, visible=False)
+            bar.add_css_class("tile-bar")
+            cell.add_overlay(bar)
+            return cell, pic, mark, bar
 
         def ws_thumb_job(self, it, gen):
             """Worker thread: fetch one preview, then show it from the UI thread."""
@@ -2315,13 +2377,13 @@ def main_gui():
                 return False
             strip.remove(note)
             for it in result["items"][:DISCOVER_COUNT]:
-                cell, pic, mark = self.ws_make_tile(it)
+                cell, pic, mark, bar = self.ws_make_tile(it)
                 click = Gtk.GestureClick()
                 click.connect("released", lambda _g, _n, _x, _y, it=it: self.ws_show(it))
                 cell.add_controller(click)
                 cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
                 strip.append(cell)
-                self.dis_tiles.append({"pic": pic, "mark": mark, "item": it})
+                self.dis_tiles.append({"pic": pic, "mark": mark, "bar": bar, "item": it})
                 self.ws_mark(it["id"])
                 self.ws_pool.submit(self.dis_thumb_job, it, gen)
             return False
@@ -2353,9 +2415,21 @@ def main_gui():
             tiles = [t for t in self.dis_tiles if t["item"]["id"] == wid]
             if wid in self.ws_tiles:
                 tiles.append(self.ws_tiles[wid])
+            d = self.ws_dl.get(wid) if state == "pending" else None
+            frac = self.dl_fraction(d) if d else None
+            text = {"installed": "✓ Installed", "pending": "Downloading…"}.get(state, "")
+            if d and d["state"] == "wait":
+                text = "Queued"
+            elif frac is not None:
+                text = f"↓ {frac * 100:.0f}%"
             for tile in tiles:
-                tile["mark"].set_text({"installed": "✓ Installed", "pending": "Downloading…"}.get(state, ""))
+                tile["mark"].set_text(text)
                 tile["mark"].set_visible(bool(state))
+                (tile["mark"].add_css_class if state == "pending"
+                 else tile["mark"].remove_css_class)("busy")
+                tile["bar"].set_visible(bool(d))
+                if d:
+                    tile["bar"].set_fraction(frac or 0)
 
         def ws_marks(self):
             for wid in set(self.ws_tiles) | {t["item"]["id"] for t in self.dis_tiles}:
@@ -2397,10 +2471,233 @@ def main_gui():
             self.ws_page_btn.set_visible(True)
             self.ws_apply.set_visible(state == "installed")
             self.ws_page_btn.set_sensitive(True)
+            self.dl_paint_side()
             if not keep_status:
                 self.ws_status.set_text(
                     "This is a Windows program; it will not run here." if it["kind"] == "Application"
-                    else "Steam is downloading it…" if state == "pending" else "")
+                    else "")
+
+        # ---- downloads -----------------------------------------------
+        def build_downloads(self):
+            """The Downloads menu: one bar for everything, then one row per wallpaper."""
+            pop = Gtk.Popover()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.add_css_class("dl-pop")
+            box.set_size_request(380, -1)
+            box.append(label("Downloads", "heading"))
+            self.dl_all_text = label(css="dim", wrap=True, max_width_chars=46)
+            box.append(self.dl_all_text)
+            self.dl_all_bar = Gtk.ProgressBar()
+            box.append(self.dl_all_bar)
+            box.append(Gtk.Separator())
+            self.dl_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                        propagate_natural_height=True, max_content_height=420)
+            scroll.set_child(self.dl_list)
+            box.append(scroll)
+            self.dl_clear = Gtk.Button(label="Clear finished", halign=Gtk.Align.END)
+            self.dl_clear.add_css_class("flat")
+            self.dl_clear.connect("clicked", self.on_dl_clear)
+            box.append(self.dl_clear)
+            pop.set_child(box)
+            return pop
+
+        def ws_item(self, wid):
+            """What is known about a Workshop wallpaper from the tiles on screen, or None."""
+            if wid in self.ws_tiles:
+                return self.ws_tiles[wid]["item"]
+            return next((t["item"] for t in self.dis_tiles if t["item"]["id"] == wid), None)
+
+        def dl_add(self, wid, title=""):
+            """Start following the download of one wallpaper."""
+            if all(d["state"] == "done" for d in self.ws_dl.values()):
+                for old in list(self.ws_dl):        # the last batch is over: start a new one
+                    self.dl_remove(old, paint=False)
+            it = self.ws_item(wid) or {}
+            d = {"title": title or it.get("title") or wid, "size": int(it.get("size") or 0),
+                 "got": 0, "rate": 0.0, "seen": time.monotonic(), "state": "wait"}
+            self.ws_dl[wid] = d
+            self.dl_steam = steam_running()
+            row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            row.add_css_class("dl-row")
+            name = Gtk.Label(label=d["title"], xalign=0, ellipsize=3)
+            name.add_css_class("dl-name")
+            bar = Gtk.ProgressBar()
+            text = label(css="dim")
+            text.add_css_class("small")
+            for w in (name, bar, text):
+                row.append(w)
+            self.dl_list.append(row)
+            self.ws_dl_rows[wid] = {"row": row, "name": name, "bar": bar, "text": text}
+            if not d["size"] or d["title"] == wid:
+                threading.Thread(target=self.dl_lookup, args=(wid,), daemon=True).start()
+            self.dl_paint()
+
+        def dl_lookup(self, wid):
+            """Ask Steam how big a wallpaper is (and what it is called) when the tiles did not say."""
+            try:
+                got = fetch_workshop_info([wid]).get(wid)
+            except (OSError, ValueError):
+                got = None
+
+            def done():
+                d = self.ws_dl.get(wid)
+                if d and got:
+                    d["size"] = d["size"] or got["size"]
+                    if d["title"] == wid and got["title"]:
+                        d["title"] = got["title"]
+                        self.ws_dl_rows[wid]["name"].set_text(got["title"])
+                    self.dl_paint()
+                return False
+            GLib.idle_add(done)
+
+        def dl_remove(self, wid, paint=True):
+            self.ws_dl.pop(wid, None)
+            row = self.ws_dl_rows.pop(wid, None)
+            if row:
+                self.dl_list.remove(row["row"])
+            if paint:
+                self.dl_paint()
+
+        def on_dl_clear(self, _btn):
+            for wid in [w for w, d in self.ws_dl.items() if d["state"] == "done"]:
+                self.dl_remove(wid, paint=False)
+            self.dl_paint()
+
+        def dl_sync(self):
+            """Mark the downloads that have arrived in the library as finished."""
+            fresh = [d for w, d in self.ws_dl.items()
+                     if d["state"] != "done" and w in self.installed_ids]
+            for d in fresh:
+                d["state"], d["rate"] = "done", 0.0
+                d["size"] = d["size"] or d["got"]
+            if fresh and self.dl_btn:
+                left = sum(d["state"] != "done" for d in self.ws_dl.values())
+                self.ws_say(fresh[0]["title"] + " finished downloading." if len(self.ws_dl) == 1
+                            else f"All {len(self.ws_dl)} downloads finished." if not left
+                            else f"{fresh[0]['title']} finished downloading; {left} more to go.")
+                self.dl_paint()
+
+        def dl_fraction(self, d):
+            """How far one download is, 0 to 1, or None when its size is not known yet."""
+            if d["state"] == "done":
+                return 1.0
+            return min(d["got"] / d["size"], 1.0) if d["size"] else None
+
+        def dl_text(self, d):
+            if d["state"] == "done":
+                return "✓ Finished" + (" · " + human_size(d["size"]) if d["size"] else "")
+            if d["state"] == "wait":
+                return ("Steam is not running. Start Steam to download it." if not self.dl_steam
+                        else "Queued, waiting for Steam"
+                        + (" · " + human_size(d["size"]) if d["size"] else ""))
+            if d["size"] and d["got"] >= d["size"]:
+                return "Finishing… · " + human_size(d["size"])
+            parts = [f"{self.dl_fraction(d) * 100:.0f}%  ·  {human_size(d['got'])} of "
+                     f"{human_size(d['size'])}" if d["size"] else human_size(d["got"])]
+            if d["rate"] > 1024:
+                parts.append(human_size(d["rate"]) + "/s")
+                if d["size"]:
+                    parts.append(human_time((d["size"] - d["got"]) / d["rate"]) + " left")
+            return "  ·  ".join(parts)
+
+        def dl_tick(self):
+            """Every second: see how far Steam is with each download."""
+            self.dl_ticks += 1
+            try:
+                staged = {n for n in os.listdir(WS_DOWNLOADS) if n.isdigit()}
+            except OSError:
+                staged = set()
+            # downloads this app did not start (or started before a restart): follow them as well
+            for wid in staged - set(self.ws_dl) - self.installed_ids - self.ws_cancelled:
+                if time.time() - download_state(wid)[1] < 120:
+                    self.ws_pending.add(wid)
+                    self.dl_add(wid)
+            active = {w: d for w, d in self.ws_dl.items() if d["state"] != "done"}
+            if not active:
+                return True
+            now = time.monotonic()
+            for wid, d in active.items():
+                if wid not in self.ws_pending:      # dropped elsewhere: nothing left to follow
+                    self.dl_remove(wid, paint=False)
+                    continue
+                got = download_state(wid)[0] if wid in staged else 0
+                span = max(now - d["seen"], 0.2)
+                if got > d["got"]:
+                    speed = (got - d["got"]) / span
+                    d["rate"] = speed if not d["rate"] else 0.65 * d["rate"] + 0.35 * speed
+                elif span > 4:
+                    d["rate"] = 0.0
+                if got != d["got"] or span > 4:
+                    d["seen"] = now
+                d["got"] = max(got, d["got"]) if wid in staged else d["got"]
+                if got:
+                    d["state"] = "down"
+            if self.dl_ticks % 3 == 0:
+                self.dl_steam = any(d["state"] == "down" for d in active.values()) or steam_running()
+            if any(os.path.isdir(os.path.join(DEFAULT_LIBRARY, WORKSHOP_APP, w)) for w in active):
+                self.watch_library()                # it has arrived: show it without waiting
+            self.dl_paint()
+            return True
+
+        def dl_paint(self):
+            """Bring every download display up to date: the menu, the tiles and the side panel."""
+            if not self.dl_btn:
+                return
+            dl = self.ws_dl
+            self.dl_btn.set_visible(bool(dl))
+            done = sum(d["state"] == "done" for d in dl.values())
+            sized = all(d["size"] for d in dl.values())
+            if sized and dl:        # by bytes when every size is known, else by the bars' average
+                total = sum(d["size"] for d in dl.values())
+                got = sum(d["size"] if d["state"] == "done" else min(d["got"], d["size"])
+                          for d in dl.values())
+                frac = got / total
+            else:
+                frac = sum(self.dl_fraction(d) or 0 for d in dl.values()) / max(len(dl), 1)
+            rate = sum(d["rate"] for d in dl.values() if d["state"] == "down")
+            if not dl:
+                self.dl_btn.popdown()
+            elif done == len(dl):
+                self.dl_label.set_text("↓ Done")
+                self.dl_btn.set_tooltip_text("Downloads: all finished")
+                self.dl_all_text.set_text(
+                    f"All {done} finished" + (" · " + human_size(total) if sized else "")
+                    if done > 1 else "Finished")
+            else:
+                self.dl_label.set_text(f"↓ {frac * 100:.0f}%")
+                self.dl_btn.set_tooltip_text(
+                    f"Downloads: {done} of {len(dl)} finished. Click to see each one.")
+                parts = [f"{done} of {len(dl)} finished" if len(dl) > 1 else "1 wallpaper"]
+                if sized:
+                    parts.append(f"{human_size(got)} of {human_size(total)}")
+                if rate > 1024:
+                    parts.append(human_size(rate) + "/s")
+                    if sized:
+                        parts.append(human_time((total - got) / rate) + " left")
+                if not self.dl_steam:
+                    parts.append("Steam is not running")
+                self.dl_all_text.set_text("  ·  ".join(parts))
+            self.dl_all_bar.set_fraction(frac)
+            self.dl_clear.set_visible(0 < done < len(dl))
+            for wid, d in dl.items():
+                row = self.ws_dl_rows[wid]
+                row["bar"].set_fraction(self.dl_fraction(d) or 0)
+                row["text"].set_text(self.dl_text(d))
+                self.ws_mark(wid)
+            self.dl_paint_side()
+
+        def dl_paint_side(self):
+            """The selected wallpaper's own progress, under its Subscribe button."""
+            if not self.ws_ready:
+                return
+            d = self.ws_dl.get(self.ws_selected["id"]) if self.ws_selected else None
+            show = bool(d) and d["state"] != "done"
+            self.ws_prog.set_visible(show)
+            self.ws_prog_text.set_visible(show)
+            if show:
+                self.ws_prog.set_fraction(self.dl_fraction(d) or 0)
+                self.ws_prog_text.set_text(self.dl_text(d))
 
         def on_ws_button(self, _btn):
             it = self.ws_selected
@@ -2550,11 +2847,16 @@ def main_gui():
                 return
             if action == "subscribe":
                 self.ws_removed.discard(wid)
+                self.ws_cancelled.discard(wid)
                 if wid not in self.installed_ids:
                     self.ws_pending.add(wid)
+                    self.dl_add(wid, title)
                 done = "Subscribed to " + title + ". Steam is downloading it."
             else:
                 self.ws_pending.discard(wid)
+                if wid in self.ws_dl and self.ws_dl[wid]["state"] != "done":
+                    self.ws_cancelled.add(wid)
+                    self.dl_remove(wid)
                 done = "Unsubscribed from " + title + ". " + self.delete_files(wid)
             if self.ws_batch > 1 and not self.ws_queue:
                 done = f"Done: {self.ws_batch} wallpapers."
