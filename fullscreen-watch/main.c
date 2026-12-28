@@ -1,8 +1,8 @@
-/* wallpaper-fullscreen-watch: prints one line per change, "<fullscreen> <focus> <app_id>":
- * fullscreen is 1 while a fullscreen window has the focus, focus is 1 while any window has it,
- * app_id names the focused window ("-" for none). For compositors with
- * zcosmic_toplevel_info_v1 (COSMIC).
- * With --any a fullscreen window counts whether focused or not (minimized ones never do).
+/* wallpaper-fullscreen-watch: prints one line per change,
+ * "<fullscreen focused> <fullscreen any> <focus> <app_id>":
+ * the first is 1 while a fullscreen window has the focus, the second while any window that is
+ * not minimized is fullscreen, the third while any window has the focus; app_id names the
+ * focused window ("-" for none). For compositors with zcosmic_toplevel_info_v1 (COSMIC).
  * --list prints every window once (F fullscreen, A focused, M minimized) and exits.
  * Exit status 2: the compositor lacks the protocols. */
 #include <stdio.h>
@@ -24,22 +24,24 @@ struct toplevel {
 static struct ext_foreign_toplevel_list_v1 *list;
 static struct zcosmic_toplevel_info_v1 *info;
 static struct toplevel *toplevels;
-static int any_mode;
 static char last[128];
 
 static void report(void) {
-    int fullscreen = 0;
+    int fullscreen = 0, fullscreen_any = 0;
     const char *focused = NULL;
     char line[128];
     for (struct toplevel *t = toplevels; t; t = t->next) {
         if (t->minimized)
             continue;
-        if (t->fullscreen && (any_mode || t->activated))
+        if (t->fullscreen)
+            fullscreen_any = 1;
+        if (t->fullscreen && t->activated)
             fullscreen = 1;
         if (t->activated)
             focused = t->app_id[0] ? t->app_id : "?";
     }
-    snprintf(line, sizeof line, "%d %d %s", fullscreen, focused != NULL, focused ? focused : "-");
+    snprintf(line, sizeof line, "%d %d %d %s", fullscreen, fullscreen_any, focused != NULL,
+             focused ? focused : "-");
     if (strcmp(line, last)) {
         strcpy(last, line);
         puts(line);
@@ -130,7 +132,6 @@ static void global_remove(void *d, struct wl_registry *r, uint32_t name) { (void
 static const struct wl_registry_listener registry_listener = { global, global_remove };
 
 int main(int argc, char **argv) {
-    any_mode = argc > 1 && !strcmp(argv[1], "--any");
     struct wl_display *dpy = wl_display_connect(NULL);
     if (!dpy) { fprintf(stderr, "no Wayland display\n"); return 1; }
     struct wl_registry *reg = wl_display_get_registry(dpy);

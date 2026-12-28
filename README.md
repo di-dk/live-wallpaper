@@ -43,8 +43,10 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
   switched, and restarts it if the wallpaper program dies
 - Falls back to an active display when the saved one is not connected
 - A Settings menu in the top bar (COSMIC):
-  - Pause when a window is fullscreen: the wallpaper stops drawing while a fullscreen window has
-    the focus, and carries on when it loses it
+  - Pause when a fullscreen window is in focus: the wallpaper stops drawing while a fullscreen
+    window has the focus, and carries on when it loses it
+  - Pause when any window is fullscreen: also when that window is in the background or another
+    window has the focus (minimized windows do not count)
   - Pause when another window is in focus: the wallpaper only moves while no window is selected
     (this app's own window does not count)
   - Graphics card: on machines with an Nvidia card and integrated graphics, draw the wallpaper on
@@ -78,8 +80,8 @@ This copies the app to `~/.local/bin/wallpaper-gui`, installs its icon, adds a
 
 `wallpaper-fullscreen-watch` reads the window list from the compositor
 (`ext_foreign_toplevel_list_v1` and `zcosmic_toplevel_info_v1`) and prints a line such as
-`1 1 steam` on every change: whether a fullscreen window has the focus, whether any window has
-it, and that window's app id. The background watcher then pauses mpv, or sends
+`0 1 1 steam` on every change: whether a fullscreen window has the focus, whether any window
+is fullscreen, whether any window has the focus, and the focused window's app id. The background watcher then pauses mpv, or sends
 `@pause 1` to the patched engine's control pipe. `wallpaper-fullscreen-watch --list` shows what
 it sees.
 
@@ -154,8 +156,8 @@ bundled browser library loads correctly.
 - Switching one of a scene's effects on or off reloads that scene (other settings apply at once).
 - Layers that a scene's scripts create while running (some audio visualizers) are not drawn.
 - Monitor detection only works on COSMIC.
-- Pause on fullscreen needs COSMIC's window-list protocol and the background watcher. A fullscreen
-  window that is not focused (another workspace, or behind another window) does not pause.
+- Pause on fullscreen needs COSMIC's window-list protocol and the background watcher. "Any window
+  is fullscreen" also counts a fullscreen window on another workspace.
 - On the integrated GPU, heavy scenes may stutter; the frames are still shown through the card the
   screens are plugged into.
 

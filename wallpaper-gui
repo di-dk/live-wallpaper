@@ -43,7 +43,7 @@ ENGINE_PID = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-
 ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
 # Pipe the engine listens on for setting changes while a wallpaper runs (LWPE_CONTROL).
 # Small helper (source in ~/src/live-wallpaper/fullscreen-watch) that prints
-# "<fullscreen> <focus> <app_id>" as windows gain or lose the focus; the watcher pauses the
+# "<fullscreen focused> <fullscreen any> <focus> <app_id>" as windows change; the watcher pauses the
 # wallpaper on it. This app's own window never counts as "another window".
 OWN_APP_ID = "local.wallpaper.gui"
 # Choices for the most frames per second a scene or web wallpaper may draw.
@@ -181,7 +181,7 @@ FITS = ["fill", "fit", "stretch"]
 FIT_LABELS = ["Fill (crop to cover)", "Fit (show whole video)", "Stretch"]
 
 DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
-            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "pause_focus": False, "fps": 30, "folders": None, "tweaks": {}, "props": {},
+            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "pause_fullscreen_any": False, "pause_focus": False, "fps": 30, "folders": None, "tweaks": {}, "props": {},
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
             "sort": "name",           # order of the Installed tab: one of SORTS
@@ -1526,8 +1526,8 @@ def main_watch(apply_now):
         except OSError:
             pass
 
-    state = {"pending": 0, "down": 0, "fullscreen": False, "focus": False, "paused": False,
-             "helper": None}
+    state = {"pending": 0, "down": 0, "fullscreen": False, "fullscreen_any": False,
+             "focus": False, "paused": False, "helper": None}
 
     def sync_pause():
         """Pause while a fullscreen window has the focus, or while any other window has it,
@@ -1535,6 +1535,8 @@ def main_watch(apply_now):
         wallpaper started in the meantime is paused too."""
         cfg = load_config()
         why = ("fullscreen window" if state["fullscreen"] and cfg.get("pause_fullscreen", True)
+               else "fullscreen window in the background"
+               if state["fullscreen_any"] and cfg.get("pause_fullscreen_any", False)
                else "window in focus" if state["focus"] and cfg.get("pause_focus", False) else "")
         want = bool(why)
         if want != state["paused"]:
@@ -1551,14 +1553,15 @@ def main_watch(apply_now):
             data = b""
         if not data:                    # the helper went away; check() starts it again
             state["helper"] = None
-            state["fullscreen"] = state["focus"] = False
+            state["fullscreen"] = state["fullscreen_any"] = state["focus"] = False
             sync_pause()
             return False
         lines = data.decode("utf-8", "replace").splitlines()
         if lines:                       # several changes may arrive at once; the last one counts
-            parts = lines[-1].split(None, 2) + ["0", "0", "-"]
+            parts = lines[-1].split(None, 3) + ["0", "0", "0", "-"]
             state["fullscreen"] = parts[0] == "1"
-            state["focus"] = parts[1] == "1" and parts[2] != OWN_APP_ID
+            state["fullscreen_any"] = parts[1] == "1"
+            state["focus"] = parts[2] == "1" and parts[3] != OWN_APP_ID
             sync_pause()
         return True
 
@@ -3899,8 +3902,10 @@ def main_gui():
             box.append(label("Settings", "heading"))
             box.append(label("Pause", "section"))
             for key, title, hint in (
-                    ("pause_fullscreen", "When a window is fullscreen",
+                    ("pause_fullscreen", "When a fullscreen window is in focus",
                      "A game or video that fills the screen and has the focus"),
+                    ("pause_fullscreen_any", "When any window is fullscreen",
+                     "Also when it is in the background or another window has the focus"),
                     ("pause_focus", "When another window is in focus",
                      "The wallpaper only moves while no window is selected")):
                 row = Gtk.Box(spacing=10)
