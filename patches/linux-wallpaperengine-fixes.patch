@@ -52,7 +52,7 @@ index 6a73fe92..97b874d9 100644
      int m_argc;
      /** Program arguments on startup */
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..8352326c 100644
+index c9107afc..0f901db3 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -26,6 +26,10 @@
@@ -268,7 +268,35 @@ index c9107afc..8352326c 100644
  	// update g_Daytime
  	time (&seconds);
  	timeinfo = localtime (&seconds);
-@@ -928,7 +1084,8 @@ void WallpaperApplication::render () {
+@@ -894,6 +1050,27 @@ void WallpaperApplication::render () {
+ 	// process driver events
+ 	m_videoDriver->dispatchEventQueue ();
+ 
++	// LWPE_STATS names a file: once a second the frames drawn per second are written to it
++	// ("fps=59.8"), so a controlling program can show how well the wallpaper keeps up.
++	{
++	    static const char* statsPath = std::getenv ("LWPE_STATS");
++	    static auto statsSince = std::chrono::steady_clock::now ();
++	    static uint32_t statsFrame = m_videoDriver->getFrameCounter ();
++	    if (statsPath != nullptr && *statsPath != '\0') {
++		const auto now = std::chrono::steady_clock::now ();
++		const double elapsed = std::chrono::duration<double> (now - statsSince).count ();
++		if (elapsed >= 1.0) {
++		    const uint32_t frame = m_videoDriver->getFrameCounter ();
++		    if (FILE* out = fopen (statsPath, "w")) {
++			fprintf (out, "fps=%.1f\n", (frame - statsFrame) / elapsed);
++			fclose (out);
++		    }
++		    statsSince = now;
++		    statsFrame = frame;
++		}
++	    }
++	}
++
+ 	if (m_videoDriver->closeRequested ()) {
+ 	    sLog.out ("Stop requested by driver");
+ 	    this->m_context.state.general.keepRunning = false;
+@@ -928,7 +1105,8 @@ void WallpaperApplication::render () {
  	}
  #endif /* DEMOMODE */
  	// check for fullscreen windows and wait until there's none fullscreen

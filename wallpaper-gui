@@ -48,6 +48,8 @@ ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
 OWN_APP_ID = "local.wallpaper.gui"
 FULLSCREEN_WATCH = os.environ.get("WALLPAPER_FULLSCREEN_WATCH") or os.path.expanduser(
     "~/.local/bin/wallpaper-fullscreen-watch")
+# The engine writes its frames per second here once a second (LWPE_STATS).
+ENGINE_STATS = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.stats")
 ENGINE_CONTROL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.ctl")
 KINDS = ["all", "video", "scene", "web"]
 KIND_LABELS = ["All types", "Video", "Scene", "Web"]
@@ -872,6 +874,84 @@ def tweak_vf(t):
     return ",".join(n for n, on in (("hflip", t["fliph"]), ("vflip", t["flipv"])) if on)
 
 
+def mpv_get(prop):
+    """One property of the running video wallpaper, or None."""
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(0.3)
+        s.connect(SOCKET)
+        s.sendall((json.dumps({"command": ["get_property", prop], "request_id": 7}) + "\n").encode())
+        buf = b""
+        while len(buf) < 65536:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            buf += chunk
+            for line in buf.split(b"\n")[:-1]:      # events may come before the answer
+                reply = json.loads(line)
+                if reply.get("request_id") == 7:
+                    s.close()
+                    return reply.get("data") if reply.get("error") == "success" else None
+        s.close()
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def wallpaper_pid():
+    """(pid, "engine" or "video") of the running wallpaper program, or (None, None)."""
+    for kind, cmd in (("engine", ["pgrep", "-f", ENGINE_PATTERN]), ("video", ["pgrep", "-x", "mpvpaper"])):
+        out = subprocess.run(cmd, capture_output=True, text=True).stdout.split()
+        if out:
+            return int(out[0]), kind
+    return None, None
+
+
+def gpu_usage(pid):
+    """Which graphics card a program draws on and how much render time it has used there:
+    (card, nanoseconds or None). Intel reports the time per program; Nvidia does not."""
+    card, total, seen = "", None, set()
+    try:
+        for fd in os.listdir(f"/proc/{pid}/fdinfo"):
+            try:
+                with open(f"/proc/{pid}/fdinfo/{fd}") as f:
+                    info = dict(line.split(":", 1) for line in f if ":" in line)
+            except OSError:
+                continue
+            driver = info.get("drm-driver", "").strip()
+            if not driver:
+                continue
+            client = info.get("drm-client-id", fd).strip()
+            if client in seen:              # the same client can be open more than once
+                continue
+            seen.add(client)
+            if driver in ("i915", "xe"):
+                card = "Integrated (Intel)"
+            elif driver == "amdgpu":
+                card = card or "AMD"
+            for key, value in info.items():
+                if key.startswith("drm-engine-") and not key.startswith("drm-engine-capacity"):
+                    if key in ("drm-engine-render", "drm-engine-gfx", "drm-engine-rcs"):
+                        total = (total or 0) + int(value.split()[0])
+        if not card and any("nvidia" in os.readlink(f"/proc/{pid}/fd/{fd}")
+                            for fd in os.listdir(f"/proc/{pid}/fd")):
+            card = "Main card (Nvidia)"
+    except (OSError, ValueError):
+        pass
+    return card, total
+
+
+def engine_fps():
+    """Frames per second the engine last reported, or None when the report is stale (paused)."""
+    try:
+        if time.time() - os.path.getmtime(ENGINE_STATS) > 3:
+            return None
+        with open(ENGINE_STATS) as f:
+            return float(f.read().strip().split("=", 1)[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def mpv_send(commands):
     """Send commands to the running wallpaper. Returns False if it is not reachable."""
     try:
@@ -1175,6 +1255,7 @@ def engine_env(cfg, key):
     handed their settings as JSON."""
     env = gpu_env(cfg, dict(os.environ))
     env["LWPE_CONTROL"] = ENGINE_CONTROL
+    env["LWPE_STATS"] = ENGINE_STATS
     kind, props = read_project(key)
     if get_tweaks(cfg, key)["still"]:
         env["LWPE_NO_PUPPET"] = "1"
@@ -3786,6 +3867,12 @@ def main_gui():
             if not os.access(FULLSCREEN_WATCH, os.X_OK):
                 box.append(label("The pause helper is not installed, so these have no effect. "
                                  "Run install.sh again.", "dim", wrap=True))
+            box.append(label("Performance", "section"))
+            self.perf_fps = label("…", "wp-title")
+            self.perf_gpu = label("", "dim", wrap=True)
+            box.append(self.perf_fps)
+            box.append(self.perf_gpu)
+            self.perf_timer, self.perf_last = 0, None
             box.append(label("Graphics card", "section"))
             if integrated_gpu() and has_nvidia_gpu():
                 cards = Gtk.Box(spacing=2, halign=Gtk.Align.START)
@@ -3805,7 +3892,48 @@ def main_gui():
                 box.append(label("Changing this restarts the wallpaper.", "dim"))
             else:
                 box.append(label("This computer has one graphics card.", "dim"))
-            return Gtk.Popover(child=box)
+            pop = Gtk.Popover(child=box)
+            pop.connect("show", self.on_perf_show)
+            pop.connect("closed", self.on_perf_closed)
+            return pop
+
+        def on_perf_show(self, _pop):
+            self.perf_last = None
+            self.perf_tick()
+            if not self.perf_timer:
+                self.perf_timer = GLib.timeout_add(1000, self.perf_tick)
+
+        def on_perf_closed(self, _pop):
+            if self.perf_timer:
+                GLib.source_remove(self.perf_timer)
+                self.perf_timer = 0
+
+        def perf_tick(self):
+            """Frames per second and graphics-card load of the running wallpaper, once a second
+            while the Settings menu is open."""
+            pid, kind = wallpaper_pid()
+            if not pid:
+                self.perf_fps.set_text("No wallpaper running")
+                self.perf_gpu.set_text("")
+                self.perf_last = None
+                return True
+            fps = engine_fps() if kind == "engine" else mpv_get("estimated-vf-fps")
+            paused = (fps is None) if kind == "engine" else bool(mpv_get("pause"))
+            self.perf_fps.set_text("Paused" if paused else
+                                   f"{fps:.0f} frames per second" + (" (limit 30)" if kind == "engine" else "")
+                                   if fps is not None else "Measuring…")
+            card, used = gpu_usage(pid)
+            now, text = time.monotonic(), card or "Graphics card unknown"
+            if used is not None:
+                last = self.perf_last
+                if last and last[0] == pid and now > last[1]:
+                    busy = (used - last[2]) / 1e9 / (now - last[1]) * 100
+                    text += f" · {max(0, min(100, busy)):.0f}% busy with the wallpaper"
+                self.perf_last = (pid, now, used)
+            elif card:
+                text += " · load per program is not reported by this card"
+            self.perf_gpu.set_text(text)
+            return True
 
         def on_setting_switch(self, sw, _param, key):
             self.cfg[key] = sw.get_active()

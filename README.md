@@ -47,6 +47,10 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
     (this app's own window does not count)
   - Graphics card: on machines with an Nvidia card and integrated graphics, draw the wallpaper on
     either one
+  - Performance: the running wallpaper's frames per second, which graphics card draws it and,
+    on Intel graphics, how busy the wallpaper keeps that card (updated every second while the
+    menu is open; scene and web wallpapers need the patched engine, which is limited to 30
+    frames per second)
 
 ## Requirements
 
