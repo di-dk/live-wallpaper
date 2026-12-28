@@ -941,6 +941,15 @@ def gpu_usage(pid):
     return card, total
 
 
+def engine_environ(pid):
+    """Names of the environment variables a program was started with."""
+    try:
+        with open(f"/proc/{pid}/environ", "rb") as f:
+            return {e.split(b"=", 1)[0].decode("utf-8", "replace") for e in f.read().split(b"\0") if e}
+    except OSError:
+        return set()
+
+
 def engine_fps():
     """Frames per second the engine last reported, or None when the report is stale (paused)."""
     try:
@@ -3868,7 +3877,7 @@ def main_gui():
                 box.append(label("The pause helper is not installed, so these have no effect. "
                                  "Run install.sh again.", "dim", wrap=True))
             box.append(label("Performance", "section"))
-            self.perf_fps = label("…", "wp-title")
+            self.perf_fps = label("…", "wp-title", wrap=True)
             self.perf_gpu = label("", "dim", wrap=True)
             box.append(self.perf_fps)
             box.append(self.perf_gpu)
@@ -3918,20 +3927,29 @@ def main_gui():
                 self.perf_last = None
                 return True
             fps = engine_fps() if kind == "engine" else mpv_get("estimated-vf-fps")
-            paused = (fps is None) if kind == "engine" else bool(mpv_get("pause"))
-            self.perf_fps.set_text("Paused" if paused else
-                                   f"{fps:.0f} frames per second" + (" (limit 30)" if kind == "engine" else "")
-                                   if fps is not None else "Measuring…")
             card, used = gpu_usage(pid)
-            now, text = time.monotonic(), card or "Graphics card unknown"
+            now, text, busy = time.monotonic(), card or "Graphics card unknown", None
             if used is not None:
                 last = self.perf_last
                 if last and last[0] == pid and now > last[1]:
-                    busy = (used - last[2]) / 1e9 / (now - last[1]) * 100
-                    text += f" · {max(0, min(100, busy)):.0f}% busy with the wallpaper"
+                    busy = max(0, min(100, (used - last[2]) / 1e9 / (now - last[1]) * 100))
+                    text += f" · {busy:.0f}% busy with the wallpaper"
                 self.perf_last = (pid, now, used)
             elif card:
                 text += " · load per program is not reported by this card"
+            if kind == "video":
+                state = "Paused" if mpv_get("pause") else (
+                    f"{fps:.0f} frames per second" if fps is not None else "Measuring…")
+            elif fps is not None:
+                state = f"{fps:.0f} frames per second (limit 30)"
+            elif "LWPE_STATS" not in engine_environ(pid):
+                # started by an older copy of this app, or by something else: it does not report
+                state = "No frame rate from this wallpaper yet. Press Apply to restart it."
+            elif busy is not None and busy >= 1:
+                state = "Measuring…"
+            else:
+                state = "Paused"
+            self.perf_fps.set_text(state)
             self.perf_gpu.set_text(text)
             return True
 
