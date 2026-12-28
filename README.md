@@ -102,6 +102,16 @@ What it changes:
 - Workshop shaders written against HLSL's looser rules compile: mixed vector sizes, numeric
   conversions in function calls, constants computed from uniforms, multi-line macros, redefined
   helper functions, writes to shader inputs
+- Settings change on the running wallpaper: the engine reads `name=value` lines from the pipe
+  named in `LWPE_CONTROL` (`@web {json}` for web wallpapers, `@reload` to load the scene again).
+  Switching an effect on or off reloads the scene in place
+- Particle shaders compile again with Wallpaper Engine's December 2026 assets (shader includes
+  keep the `#if` they were written inside)
+- An opacity effect keeps its own animated value (blinking eyes), and a layer hidden when the
+  wallpaper loads can be shown later
+- Scripts can call vector methods (`copy`, `add`, ...) on a layer's origin, scale and angles.
+  Layers that scripts create while running are not drawn, but no longer stop the script
+- `LWPE_HIDDEN=1` keeps the engine's window off the screen (for screenshots)
 - `LWPE_NO_PUPPET=1` draws puppet characters as plain images instead (the app's still-image switch)
 - `LWPE_DUMP_SHADERS=<folder>` writes every shader that fails to compile into that folder
 
@@ -111,12 +121,13 @@ bundled browser library loads correctly.
 ## Known limits
 
 - Scene rendering depends on linux-wallpaperengine, and not every scene is right yet. Known gaps:
-  3D models, some script-driven scenes, a few custom shaders, and effects that should be limited
+  3D scenes (they stay black), some script-driven scenes, a few custom shaders, and effects that should be limited
   to part of an image.
 - Audio-reactive particles were added but have not been checked against real playback yet.
 - Web wallpapers that use video formats the engine's browser cannot play show no video.
 - Scale, offset, flip and the colour controls only work for video wallpapers.
-- Changing a scene or web setting restarts that wallpaper.
+- Switching one of a scene's effects on or off reloads that scene (other settings apply at once).
+- Layers that a scene's scripts create while running (some audio visualizers) are not drawn.
 - Monitor detection only works on COSMIC.
 
 ## Artwork

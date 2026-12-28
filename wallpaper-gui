@@ -13,6 +13,7 @@ import html
 import json
 import math
 import os
+import stat
 import random
 import re
 import shlex
@@ -40,6 +41,8 @@ ENGINE_DIR = os.path.expanduser("~/.local/src/lwpe/build/output")
 ENGINE_BIN = os.path.join(ENGINE_DIR, "linux-wallpaperengine")
 ENGINE_PID = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.pid")
 ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
+# Pipe the engine listens on for setting changes while a wallpaper runs (LWPE_CONTROL).
+ENGINE_CONTROL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.ctl")
 KINDS = ["all", "video", "scene", "web"]
 KIND_LABELS = ["All types", "Video", "Scene", "Web"]
 WORKSHOP_HOME = "https://steamcommunity.com/app/431960/workshop/"
@@ -58,19 +61,8 @@ WS_SORTS = [("trend", "Trending"), ("totaluniquesubscribers", "Most subscribed")
             ("toprated", "Top rated"), ("mostrecent", "Newest"), ("lastupdated", "Recently updated")]
 WS_DAYS = [(1, "Today"), (7, "This week"), (30, "This month"), (90, "Three months"),
            (365, "This year"), (-1, "All time")]
-# Rows on the Discover tab: (title, sort, days, extra required tag)
-DISCOVER_ROWS = [
-    ("Trending today", "trend", 1, ""),
-    ("Trending this week", "trend", 7, ""),
-    ("Most subscribed this month", "totaluniquesubscribers", 30, ""),
-    ("Top rated", "toprated", 365, ""),
-    ("Newest", "mostrecent", 7, ""),
-    ("Recently updated", "lastupdated", 7, ""),
-    ("Trending scenes", "trend", 7, "Scene"),
-    ("Trending videos", "trend", 7, "Video"),
-    ("Trending web wallpapers", "trend", 7, "Web"),
-]
-DISCOVER_COUNT = 16                  # wallpapers shown per row
+DISCOVER_COUNT = 20                  # wallpapers shown per row
+DISCOVER_FIRST = 4                   # extra lists shown below the fixed ones; more on scrolling
 
 
 _GENRES = ["Abstract", "Animal", "Anime", "Cartoon", "CGI", "Cyberpunk", "Fantasy", "Game", "Girls",
@@ -157,6 +149,11 @@ return JSON.stringify({status: r.status, success: success});
 DEFAULT_LIBRARY = os.path.expanduser("~/.steam/steam/steamapps/workshop/content")
 # where Steam keeps a Workshop wallpaper while it is still downloading it
 WS_DOWNLOADS = os.path.join(os.path.dirname(DEFAULT_LIBRARY), "downloads", WORKSHOP_APP)
+# Where the Steam client keeps the cookies of its built-in browser (deb, Flatpak, Snap)
+STEAM_COOKIES = [os.path.expanduser(p + "/config/htmlcache/Default/Cookies") for p in (
+    "~/.steam/steam", "~/.local/share/Steam",
+    "~/.var/app/com.valvesoftware.Steam/.local/share/Steam",
+    "~/snap/steam/common/.local/share/Steam")]
 VIDEO_EXT = (".mp4", ".webm", ".mkv", ".mov", ".avi", ".m4v")
 IMAGE_EXT = (".gif", ".jpg", ".jpeg", ".png", ".webp")
 THUMB_W, THUMB_H = 256, 144          # 16:9 cell; other shapes are letterboxed inside it
@@ -390,7 +387,7 @@ def http_get(url, timeout=25):
         return r.read()
 
 
-def workshop_fetch(text="", sort="trend", days=7, tags=(), excluded=(), page=1):
+def workshop_fetch(text="", sort="trend", days=7, tags=(), excluded=(), page=1, created=None):
     """One page of the Wallpaper Engine Workshop, read from Steam's public browse page.
 
     The page carries its results as JSON. Returns {"items": [...], "pages": n, "total": n}
@@ -403,6 +400,9 @@ def workshop_fetch(text="", sort="trend", days=7, tags=(), excluded=(), page=1):
         params.append(("searchtext", text))
     params += [("requiredtags[]", t) for t in tags if t]
     params += [("excludedtags[]", t) for t in excluded if t]
+    if created:                      # only wallpapers first published between two moments
+        params += [("created_date_range_filter_start", int(created[0])),
+                   ("created_date_range_filter_end", int(created[1]))]
     page_html = http_get(WORKSHOP_BROWSE + urllib.parse.urlencode(params)).decode("utf-8", "replace")
     m = re.search(r'id="valve-ssr-data"[^>]*>', page_html)
     if not m:
@@ -445,10 +445,9 @@ WS_QUERY_TTL = 600                   # seconds a Workshop page is reused before 
 _ws_memory = {}
 
 
-def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1, fresh=False):
-    """workshop_fetch with a short-lived cache (memory and disk), so going back to a search
-    you just made, paging ahead, or reopening the app shows results at once."""
-    key = hashlib.sha1(json.dumps([text, sort, days, list(tags), list(excluded), page]).encode()).hexdigest()
+def ws_cached(parts, make, fresh=False):
+    """make(), with a short-lived cache (memory and disk) under the key that parts spell."""
+    key = hashlib.sha1(json.dumps(parts).encode()).hexdigest()
     now = time.time()
     hit = _ws_memory.get(key)
     if hit and now - hit[0] < WS_QUERY_TTL and not fresh:
@@ -463,7 +462,7 @@ def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1, 
                 return result
         except (OSError, ValueError):
             pass
-    result = workshop_fetch(text, sort, days, tags, excluded, page)
+    result = make()
     _ws_memory[key] = (now, result)
     try:
         os.makedirs(WS_QUERY_DIR, exist_ok=True)
@@ -478,6 +477,15 @@ def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1, 
     except OSError:
         pass
     return result
+
+
+def workshop_query(text="", sort="trend", days=7, tags=(), excluded=(), page=1, fresh=False,
+                   created=None):
+    """workshop_fetch with a short-lived cache, so going back to a search you just made, paging
+    ahead, or reopening the app shows results at once."""
+    parts = [text, sort, days, list(tags), list(excluded), page] + ([list(created)] if created else [])
+    return ws_cached(parts, lambda: workshop_fetch(text, sort, days, tags, excluded, page, created),
+                     fresh)
 
 
 def workshop_thumb(item):
@@ -530,6 +538,257 @@ def fetch_workshop_info(ids):
                     "subs": int(d.get("lifetime_subscriptions") or d.get("subscriptions") or 0),
                     "time": time.time()}
     return out
+
+
+# ---- discover -------------------------------------------------------------
+# The Discover tab shows the lists Wallpaper Engine's own Discover tab shows. Some are fixed, the
+# rest come from the public feed its app reads; both are turned into Workshop requests here.
+EXPLORE_URL = "https://www.wallpaperengineapi.com/api/explore/v1"
+EXPLORE_FILE = os.path.expanduser("~/.cache/wallpaper-gui/explore.json")
+EXPLORE_TTL = 6 * 3600
+NAMES_FILE = os.path.expanduser("~/.cache/wallpaper-gui/steam-names.json")
+WORKSHOP_CREATOR = ("https://steamcommunity.com/profiles/%s/myworkshopfiles/?appid=" + WORKSHOP_APP
+                    + "&sort=score&browsefilter=myfiles&view=imagewall&numperpage=30")
+# Wallpaper Engine's name for an order -> (Steam's browse sort, days)
+WE_SORTS = {"most_recent": ("mostrecent", -1), "trend_week": ("trend", 7),
+            "trend_month": ("trend", 30), "trend_year": ("trend", 365),
+            "top_rated": ("toprated", -1), "subscriptions": ("totaluniquesubscribers", -1)}
+DISCOVER_GENRES = ["Abstract", "Animal", "Anime", "Cartoon", "Cyberpunk", "Fantasy", "Game",
+                   "Landscape", "Medieval", "MMD", "Nature", "Pixel art", "Retro", "Sci-Fi",
+                   "Sports", "Technology", "Vehicle", "Memes"]
+# Curated collections for a time of year: (first day, last day, name, collection id)
+SEASONS = [((3, 20), (4, 20), "Spring 🌱", "1884277090"), ((6, 19), (7, 31), "Summer ☀️", "1884277844"),
+           ((9, 23), (10, 23), "Fall 🍂", "1884263373"), ((10, 24), (11, 2), "Halloween 🎃", "1873353144"),
+           ((12, 1), (1, 31), "Winter ❄️", "1884258271")]
+# "Best of" a year: the wallpaper shown on its tile
+BEST_OF_YEAR = {2016: "818603284", 2017: "932995255", 2018: "1339064732", 2019: "1962375063",
+                2020: "2292710588", 2021: "2388299037", 2022: "2784382079", 2023: "2944773634",
+                2024: "3163333989", 2025: "3441873795", 2026: "3696323523"}
+_KNOWN_TAGS = {t.lower(): t for _k, _t, _m, tags, _d in WS_FILTERS for t in tags}
+
+
+def explore_feed(fresh=False):
+    """The lists Wallpaper Engine's server suggests, as (items, reached). Kept for some hours;
+    when the server cannot be reached the last copy is used."""
+    try:
+        with open(EXPLORE_FILE) as f:
+            saved = json.load(f)
+        saved = saved if isinstance(saved, dict) and isinstance(saved.get("items"), list) else {}
+    except (OSError, ValueError):
+        saved = {}
+    if saved and not fresh and time.time() - saved.get("time", 0) < EXPLORE_TTL:
+        return saved["items"], True
+    try:
+        items = json.loads(http_get(EXPLORE_URL, 10))["response"]["items"]
+        if not isinstance(items, list):
+            raise ValueError("unexpected answer")
+    except (OSError, ValueError, KeyError, TypeError):
+        return saved.get("items", []), False
+    try:
+        os.makedirs(os.path.dirname(EXPLORE_FILE), exist_ok=True)
+        with open(EXPLORE_FILE + ".part", "w") as f:
+            json.dump({"time": time.time(), "items": items}, f)
+        os.replace(EXPLORE_FILE + ".part", EXPLORE_FILE)
+    except OSError:
+        pass
+    return items, True
+
+
+def discover_query(title, order, tags=(), excluded=(), text="", created=None):
+    sort, days = WE_SORTS.get(order, WE_SORTS["top_rated"])
+    return {"kind": "query", "title": title, "sort": sort, "days": days, "tags": list(tags),
+            "excluded": list(excluded), "text": text, "created": created}
+
+
+def discover_plan(feed, today=None):
+    """The Discover lists as (fixed lists, shuffled further lists), the way Wallpaper Engine
+    lays them out. A list is a dict whose "kind" is "query" (a Workshop search), "collection"
+    (a Steam collection) or "links" (tiles that each open a creator, collection or search)."""
+    today = today or time.localtime()
+    day = (today.tm_mon, today.tm_mday)
+
+    def tags_of(value):          # the feed is someone else's data: keep only tags we know
+        return [_KNOWN_TAGS[str(t).lower()] for t in value if str(t).lower() in _KNOWN_TAGS] \
+            if isinstance(value, list) else []
+
+    def number(value):
+        return str(value) if str(value).isdigit() and len(str(value)) < 25 else ""
+
+    portrait = [t for t in _RESOLUTIONS if t.startswith("Portrait")] + ["Unspecified"]
+    fixed = [discover_query("Recent Approved Wallpapers 🏆", "most_recent", ["Approved"], portrait),
+             discover_query("Popular right now 🔥", "trend_month", ["Approved"], portrait)]
+    collections = []
+    for start, end, name, cid in SEASONS:
+        on = start <= day <= end if start <= end else day >= start or day <= end
+        if on:
+            fixed.append({"kind": "collection", "title": f"Recommended {name} Wallpapers", "id": cid})
+        else:
+            collections.append({"kind": "collection", "id": cid, "cover": "",
+                                "title": f"{name} Wallpapers"})
+    more = [discover_query("Popular Approved Wallpapers", "trend_year", ["Approved"], portrait),
+            discover_query("Popular Audio responsive Wallpapers", "trend_year", ["Audio responsive"],
+                           ["Relaxing", "Anime", "CGI", "Game", "Unspecified"])]
+    more += [discover_query(f"Popular {g} Wallpapers", "top_rated", [g], ["Unspecified"])
+             for g in DISCOVER_GENRES]
+    creators = []
+    for it in feed if isinstance(feed, list) else []:
+        if not isinstance(it, dict):
+            continue
+        kind, cover, ident = it.get("category"), number(it.get("coversubmission")), number(it.get("itemid"))
+        if kind == "creator" and cover and ident:
+            creators.append({"kind": "creator", "id": ident, "cover": cover})
+        elif kind == "collection" and cover and ident:
+            collections.append({"kind": "collection", "id": ident, "cover": cover, "title": ""})
+        elif kind == "keyword" and isinstance(it.get("keyword"), str) and 0 < len(it["keyword"]) <= 60:
+            word = it["keyword"]
+            include = tags_of(it.get("includetags"))
+            # several tags to include read as "any of these", which Steam cannot be asked for
+            include = include if len(include) <= 2 else [t for t in include if t == "Approved"]
+            for order in [o for o in it.get("querytypes") or [] if o in WE_SORTS][:1]:
+                what = {"trend_week": "Recent", "subscriptions": "Most subscribed",
+                        "most_recent": "New"}.get(order, "Popular")
+                more.append(discover_query(f"{what} {word} Wallpapers", order, include,
+                                           tags_of(it.get("excludetags")),
+                                           f'"{word}"' if it.get("exact") else word))
+    for year, cover in BEST_OF_YEAR.items():
+        if year <= today.tm_year:
+            entry = discover_query(f"Best of {year}", "top_rated", [], ["Anime", "MMD", "Unspecified"],
+                                   created=(int(time.mktime((year, 1, 1, 0, 0, 0, 0, 0, -1))),
+                                            int(time.mktime((year + 1, 1, 1, 0, 0, 0, 0, 0, -1)))))
+            collections.append(dict(entry, cover=cover))
+    for title, entries in (("Highlighted Creators ✨", creators), ("Highlighted Collections ✨", collections)):
+        random.shuffle(entries)
+        if entries:
+            fixed.append({"kind": "links", "title": title, "entries": entries[:DISCOVER_COUNT]})
+    random.shuffle(more)
+    return fixed, more
+
+
+def workshop_items(ids):
+    """Workshop wallpapers by id, in that order, shaped like workshop_fetch's items. Ids Steam
+    does not show to everyone are left out."""
+    found = {}
+    ids = [str(i) for i in ids]
+    for start in range(0, len(ids), 100):
+        chunk = ids[start:start + 100]
+        form = [("itemcount", len(chunk))] + [(f"publishedfileids[{i}]", w) for i, w in enumerate(chunk)]
+        req = urllib.request.Request(WORKSHOP_DETAILS, data=urllib.parse.urlencode(form).encode(),
+                                     headers={"User-Agent": WS_UA})
+        with urllib.request.urlopen(req, timeout=25) as r:
+            details = json.load(r).get("response", {}).get("publishedfiledetails") or []
+        for d in details:
+            if not isinstance(d, dict) or d.get("result") != 1:
+                continue
+            names = [t.get("tag", "") for t in d.get("tags") or [] if isinstance(t, dict)]
+            wid = str(d.get("publishedfileid"))
+            found[wid] = {"id": wid, "title": str(d.get("title") or "").strip() or wid,
+                          "preview": d.get("preview_url") or "", "tags": names,
+                          "kind": next((t for t in names if t in ("Scene", "Video", "Web", "Application")), ""),
+                          "size": int(d.get("file_size") or 0),
+                          "subs": int(d.get("lifetime_subscriptions") or d.get("subscriptions") or 0),
+                          "stars": 0, "votes": 0, "updated": int(d.get("time_updated") or 0),
+                          "author": "", "creator": str(d.get("creator") or "")}
+    return [found[i] for i in dict.fromkeys(ids) if i in found]
+
+
+def _page_ids(url, timeout=25):
+    page = http_get(url, timeout).decode("utf-8", "replace")
+    title = re.search(r"<title>\s*(?:Steam Workshop::)?(.*?)\s*</title>", page, re.S)
+    return {"title": html.unescape(title.group(1)) if title else "",
+            "ids": list(dict.fromkeys(re.findall(r'id="sharedfile_(\d+)"', page)))}
+
+
+def collection_page(cid, fresh=False, timeout=25):
+    """A Steam collection as {"title": ..., "ids": [...]}, read from its public page (Steam's
+    API does not answer for unlisted collections, which the seasonal ones are)."""
+    return ws_cached(["collection", cid], lambda: _page_ids(WORKSHOP_ITEM + cid, timeout), fresh)
+
+
+def collection_items(cid, fresh=False):
+    return ws_cached(["collection-items", cid],
+                     lambda: workshop_items(collection_page(cid, fresh)["ids"]), fresh)
+
+
+def creator_items(steamid, fresh=False):
+    """A creator's wallpapers, best rated first."""
+    return ws_cached(["creator-items", steamid],
+                     lambda: workshop_items(_page_ids(WORKSHOP_CREATOR % steamid)["ids"]), fresh)
+
+
+def steam_names(steamids):
+    """Display names of Steam accounts, from their public profiles. Remembered on disk."""
+    try:
+        with open(NAMES_FILE) as f:
+            names = json.load(f)
+        names = names if isinstance(names, dict) else {}
+    except (OSError, ValueError):
+        names = {}
+
+    def look_up(sid):
+        try:
+            page = http_get(f"https://steamcommunity.com/profiles/{sid}/?xml=1", 12).decode("utf-8", "replace")
+        except (OSError, ValueError):
+            return sid, ""
+        m = re.search(r"<steamID><!\[CDATA\[(.*?)\]\]></steamID>", page, re.S)
+        return sid, m.group(1).strip() if m else ""
+
+    missing = [s for s in dict.fromkeys(steamids) if not names.get(s)]
+    if missing:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for sid, name in pool.map(look_up, missing):
+                if name:
+                    names[sid] = name
+        try:
+            os.makedirs(os.path.dirname(NAMES_FILE), exist_ok=True)
+            with open(NAMES_FILE + ".part", "w") as f:
+                json.dump(names, f)
+            os.replace(NAMES_FILE + ".part", NAMES_FILE)
+        except OSError:
+            pass
+    return {s: names.get(s, "") for s in steamids}
+
+
+def discover_links(entries, fresh=False):
+    """Give the tiles of a "links" list a title and a picture. Entries that have neither a
+    picture nor anything to show are dropped."""
+    def make():
+        covers = {i["id"]: i for i in workshop_items(
+            [e["cover"] for e in entries if e.get("cover")]
+            + [e["id"] for e in entries if e["kind"] == "collection"])}
+        names = steam_names([e["id"] for e in entries if e["kind"] == "creator"])
+        out, unlisted = [], []
+        for e in entries:
+            e = dict(e)
+            cover = covers.get(e.get("cover")) or {}
+            e["preview"] = cover.get("preview", "")
+            if e["kind"] == "creator":
+                e["title"] = names.get(e["id"]) or "Creator"
+            elif e["kind"] == "collection":
+                own = covers.get(e["id"]) or {}
+                e["title"] = e.get("title") or own.get("title") or ""
+                e["preview"] = e["preview"] or own.get("preview", "")
+                if not e["preview"] or not e["title"]:
+                    unlisted.append(e)
+            out.append(e)
+
+        def read_page(e):       # Steam's API is silent about it: read its page instead
+            try:
+                page = collection_page(e["id"], timeout=10)
+            except (OSError, ValueError):
+                return
+            e["title"] = e["title"] or page["title"] or "Collection"
+            if not e["preview"] and page["ids"]:
+                e["cover"] = page["ids"][0]
+        if unlisted:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(read_page, unlisted))
+            late = [e for e in unlisted if not e["preview"] and e.get("cover")]
+            first = {i["id"]: i for i in workshop_items([e["cover"] for e in late])}
+            for e in late:
+                e["preview"] = (first.get(e["cover"]) or {}).get("preview", "")
+        return [e for e in out if e["preview"] and e["title"]]
+    return ws_cached(["links", [[e["kind"], e.get("id") or e.get("title", ""), e.get("cover", "")] for e in entries]],
+                     make, fresh)
 
 
 def human_count(n):
@@ -627,6 +886,86 @@ def apply_tweaks_live(t):
     return mpv_send(cmds)
 
 
+def steam_client_login():
+    """The sign-in of the Steam client on this computer, as (cookie value, seconds it stays
+    valid), or None when Steam is not installed, not signed in, or its sign-in has run out.
+
+    Steam's built-in browser is signed in to steamcommunity.com by the client, which keeps that
+    cookie fresh while it runs. It is stored the way Chromium stores cookies without a keyring:
+    AES-128-CBC with a fixed, publicly known key. Nothing is written to Steam's files."""
+    import base64
+    import sqlite3
+    key = hashlib.pbkdf2_hmac("sha1", b"peanuts", b"saltysalt", 1, 16)
+    best = None
+    for path in STEAM_COOKIES:
+        if not os.path.isfile(path):
+            continue
+        try:
+            # Steam holds the file locked while it runs; "immutable" reads it without a lock
+            db = sqlite3.connect("file:" + urllib.parse.quote(path) + "?mode=ro&immutable=1",
+                                 uri=True)
+            try:
+                version = db.execute("select value from meta where key='version'").fetchone()
+                row = db.execute("select value, encrypted_value from cookies where "
+                                 "host_key='steamcommunity.com' and name='steamLoginSecure'"
+                                 ).fetchone()
+            finally:
+                db.close()
+            if not row:
+                continue
+            value, enc = row[0] or "", bytes(row[1] or b"")
+            if not value and enc[:3] == b"v10":
+                out = subprocess.run(["openssl", "enc", "-d", "-aes-128-cbc", "-K", key.hex(),
+                                      "-iv", (b" " * 16).hex()], input=enc[3:],
+                                     capture_output=True, timeout=10)
+                if out.returncode:
+                    continue
+                plain = out.stdout
+                if version and int(version[0]) >= 24:   # newer stores put a 32-byte hash in front
+                    plain = plain[32:]
+                value = plain.decode("ascii")
+            # the value is "<steam id>||<token>"; the token says when it runs out
+            token = urllib.parse.unquote(value).partition("||")[2].split(".")
+            claims = json.loads(base64.urlsafe_b64decode(token[1] + "=" * (-len(token[1]) % 4)))
+            left = int(claims["exp"] - time.time())
+        except (sqlite3.Error, OSError, ValueError, IndexError, KeyError, TypeError,
+                subprocess.SubprocessError):
+            continue
+        if left > 120 and (best is None or left > best[1]):
+            best = (value, left)
+    return best
+
+
+def steam_direct(wid, action, login):
+    """Subscribe or unsubscribe with one plain request, signed in as the Steam client (login is
+    the cookie value from steam_client_login). Much faster than loading a Steam page first.
+    Steam only wants the "sessionid" in the form to match the cookie of that name, so any
+    value does. Returns {"status": HTTP status, "success": Steam's result code}."""
+    import secrets
+    sid = secrets.token_hex(12)
+    form = {"id": wid, "appid": WORKSHOP_APP, "sessionid": sid}
+    if action == "subscribe":
+        form["include_dependencies"] = "false"
+    req = urllib.request.Request(
+        "https://steamcommunity.com/sharedfiles/" + action,
+        data=urllib.parse.urlencode(form).encode(),
+        headers={"Cookie": "sessionid=" + sid + "; steamLoginSecure=" + login,
+                 "User-Agent": "Mozilla/5.0", "Origin": "https://steamcommunity.com",
+                 "Referer": "https://steamcommunity.com/app/" + WORKSHOP_APP + "/workshop/"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            status, body = r.status, r.read(4096)
+    except urllib.error.HTTPError as e:
+        status, body = e.code, b""
+    except (OSError, ValueError):
+        return {"status": 0, "success": 0}
+    try:
+        success = json.loads(body).get("success", 0)
+    except (ValueError, AttributeError):
+        success = 0
+    return {"status": status, "success": success}
+
+
 def workshop_id_of(key):
     """The Workshop id of a wallpaper (its folder name when that is a number), or ""."""
     if not key:
@@ -677,10 +1016,11 @@ def stop_wallpaper():
         time.sleep(0.1)
     else:
         subprocess.run(["pkill", "-KILL", "-f", ENGINE_PATTERN], capture_output=True)
-    try:
-        os.remove(ENGINE_PID)
-    except OSError:
-        pass
+    for leftover in (ENGINE_PID, ENGINE_CONTROL):
+        try:
+            os.remove(leftover)
+        except OSError:
+            pass
 
 
 COMPAT = load_compat()
@@ -742,11 +1082,45 @@ def engine_value(v):
     return ("1" if v else "0") if isinstance(v, bool) else str(v)
 
 
+def engine_send(lines):
+    """Hand lines to the running engine through its control pipe. False when no engine
+    is listening (not running, or an older build), so the caller can restart instead."""
+    try:
+        fd = os.open(ENGINE_CONTROL, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            return False
+        os.write(fd, "".join(line + "\n" for line in lines).encode("utf-8"))
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def engine_apply_live(key, values):
+    """Apply {setting name: value} to the wallpaper that is running, without restarting it.
+    Returns False if that could not be done."""
+    kind, props = read_project(key)
+    values = {n: v for n, v in values.items() if n in props and "\n" not in str(v)}
+    if not values:
+        return True
+    if subprocess.run(["pgrep", "-f", ENGINE_PATTERN], capture_output=True).returncode != 0:
+        return False
+    if kind == "web":
+        payload = {n: {"value": v} for n, v in values.items()}
+        return engine_send(["@web " + json.dumps(payload, ensure_ascii=False)])
+    return engine_send([f"{n}={engine_value(v)}" for n, v in values.items()])
+
+
 def engine_env(cfg, key):
     """Environment for the engine. Web wallpapers need its bundled browser library
     (CEF) found in the engine folder and loaded before the system C library, and are
     handed their settings as JSON."""
     env = dict(os.environ)
+    env["LWPE_CONTROL"] = ENGINE_CONTROL
     kind, props = read_project(key)
     if get_tweaks(cfg, key)["still"]:
         env["LWPE_NO_PUPPET"] = "1"
@@ -1922,7 +2296,8 @@ def main_gui():
                 t.append(w)
             self.ws_filter_label()
             signin = Gtk.Button(label="Sign in", tooltip_text=(
-                "Sign in to Steam inside the app. Needed once, to subscribe and unsubscribe."))
+                "Sign in to Steam inside the app. Only needed when the Steam client on this computer "
+                "is not signed in: the app uses its sign-in otherwise."))
             signin.connect("clicked", lambda _b: self.open_workshop(WORKSHOP_LOGIN))
             signin.set_visible(WebKit is not None)
             t.append(signin)
@@ -2268,69 +2643,165 @@ def main_gui():
             return False
 
         def build_discover(self):
-            """The Discover tab: a row of wallpapers for each way of finding new ones."""
+            """The Discover tab: the lists Wallpaper Engine's own Discover tab shows. A list is a
+            row of wallpapers, or of creators and collections that open as a page of their own."""
             outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             head = Gtk.Box(spacing=10, margin_top=12, margin_start=14, margin_end=14)
             titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
             titles.append(label("Discover", "heading"))
-            titles.append(label("Fresh picks from the Workshop. Your Workshop filters apply here too.", "dim"))
+            titles.append(label("The lists from Wallpaper Engine's Discover tab. "
+                                "Your Workshop filters apply here too.", "dim"))
             head.append(titles)
-            refresh = Gtk.Button(label="Refresh", valign=Gtk.Align.CENTER)
+            refresh = Gtk.Button(label="Refresh", valign=Gtk.Align.CENTER,
+                                 tooltip_text="Ask again, and shuffle the lists")
             refresh.connect("clicked", lambda _b: self.dis_reload(fresh=True))
             head.append(refresh)
             outer.append(head)
-            self.dis_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
-                                    margin_top=8, margin_bottom=16, margin_start=14, margin_end=14)
+            self.dis_stack = Gtk.Stack(vexpand=True)
+            outer.append(self.dis_stack)
+
+            # every list as a row
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14,
+                           margin_top=8, margin_bottom=16, margin_start=14, margin_end=14)
+            self.dis_rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            page.append(self.dis_rows)
+            self.dis_note = label("Loading…", "dim", wrap=True)
+            page.append(self.dis_note)
+            self.dis_more_btn = Gtk.Button(label="Show more lists", halign=Gtk.Align.CENTER,
+                                           visible=False)
+            self.dis_more_btn.connect("clicked", lambda _b: self.dis_more())
+            page.append(self.dis_more_btn)
             scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
-            scroll.set_child(self.dis_rows)
+            scroll.set_child(page)
+            scroll.get_child().set_scroll_to_focus(False)   # or it jumps down to the button
+            # reaching the end brings more lists, once the ones on screen have arrived
+            scroll.connect("edge-reached", lambda _s, pos: pos == Gtk.PositionType.BOTTOM
+                           and not self.dis_waiting and self.dis_more())
             self.dis_scroll = scroll
-            outer.append(scroll)
+            self.dis_stack.add_named(scroll, "rows")
+
+            # one list in full: a search, a creator's wallpapers or a collection
+            full = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                           margin_start=14, margin_end=14)
+            bar = Gtk.Box(spacing=10)
+            back = Gtk.Button(label="‹ Back", tooltip_text="Back to all lists")
+            back.connect("clicked", lambda _b: self.dis_back())
+            bar.append(back)
+            self.dis_list_title = label("", "wp-title", hexpand=True)
+            self.dis_list_title.set_ellipsize(3)
+            bar.append(self.dis_list_title)
+            full.append(bar)
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_bottom=16)
+            self.dis_flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True,
+                                        column_spacing=6, row_spacing=6, valign=Gtk.Align.START,
+                                        halign=Gtk.Align.START,
+                                        min_children_per_line=2, max_children_per_line=30)
+            inner.append(self.dis_flow)
+            self.dis_list_note = label("", "dim", wrap=True)
+            inner.append(self.dis_list_note)
+            self.dis_list_btn = Gtk.Button(label="Load more", halign=Gtk.Align.CENTER, visible=False)
+            self.dis_list_btn.connect("clicked", lambda _b: self.dis_list_more())
+            inner.append(self.dis_list_btn)
+            lscroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+            lscroll.set_child(inner)
+            lscroll.get_child().set_scroll_to_focus(False)
+            self.dis_list_scroll = lscroll
+            lscroll.connect("edge-reached", lambda _s, pos: pos == Gtk.PositionType.BOTTOM
+                            and self.dis_list_btn.get_visible() and self.dis_list_more())
+            self.dis_stack.add_named(full, "list")
+            full.append(lscroll)
+            self.dis_pool_rows, self.dis_ctx, self.dis_list, self.dis_waiting = [], ([], []), None, 0
             return outer
 
         def dis_reload(self, fresh=False):
-            """Rebuild every row from the Workshop (pages are cached for a few minutes)."""
+            """Lay the lists out again (answers from Steam are reused for a few minutes)."""
             self.dis_stale = False
             self.dis_gen += 1
             gen = self.dis_gen
-            self.dis_tiles = []
-            while (child := self.dis_rows.get_first_child()) is not None:
-                self.dis_rows.remove(child)
-            ticked = self.ws_ticked()
-            required, excluded = workshop_tags(ticked)
-            for title, sort, days, extra in DISCOVER_ROWS:
-                if extra and extra not in ticked["type"]:
-                    continue                      # that type is switched off in the filters
-                tags = required + ([extra] if extra not in required and extra else [])
-                strip = Gtk.Box(spacing=6)
-                note = label("Loading…", "dim")
-                strip.append(note)
-                self.dis_rows.append(self.dis_make_row(title, strip, sort, days, extra))
+            self.dis_tiles, self.dis_pool_rows, self.dis_list, self.dis_waiting = [], [], None, 0
+            for box in (self.dis_rows, self.dis_flow):
+                while (child := box.get_first_child()) is not None:
+                    box.remove(child)
+            self.dis_stack.set_visible_child_name("rows")
+            self.dis_more_btn.set_visible(False)
+            self.dis_note.set_text("Loading…")
+            self.dis_note.set_visible(True)
+            self.dis_ctx = workshop_tags(self.ws_ticked())
 
-                def work(strip=strip, note=note, sort=sort, days=days, tags=tags):
-                    try:
-                        result, err = workshop_query("", sort, days, tags, excluded, 1, fresh), None
-                    except (OSError, ValueError) as e:
-                        result, err = None, str(getattr(e, "reason", e))
-                    GLib.idle_add(self.dis_fill, gen, strip, note, result, err)
-                threading.Thread(target=work, daemon=True).start()
+            def work():
+                feed, reached = explore_feed(fresh)
+                GLib.idle_add(self.dis_planned, gen, discover_plan(feed), reached, fresh)
+            threading.Thread(target=work, daemon=True).start()
 
-        def dis_view_more(self, sort, days, extra):
-            """Open the whole list behind a Discover row in the Workshop tab."""
-            self.ws_quiet = True                  # change several controls, then search once
-            try:
-                self.ws_sort.set_selected(next(i for i, (v, _t) in enumerate(WS_SORTS) if v == sort))
-                self.ws_days.set_selected(next((i for i, (v, _t) in enumerate(WS_DAYS) if v == days), 1))
-                self.ws_days.set_visible(sort == "trend")
-                if self.ws_search.get_text():
-                    self.ws_search.set_text("")
-                if extra:                         # a scenes, videos or web row
-                    wanted = self.ws_ticked()
-                    wanted["type"] = [extra]
-                    self.set_filters(wanted)
-            finally:
-                self.ws_quiet = False
-            self.tab_workshop.set_active(True)
-            self.ws_reload()
+        def dis_planned(self, gen, plan, reached, fresh):
+            if gen != self.dis_gen:
+                return False
+            fixed, self.dis_pool_rows = plan
+            self.dis_note.set_text("" if reached else "Wallpaper Engine's server could not be "
+                                   "reached, so some lists (creators, collections, themes) are missing.")
+            self.dis_note.set_visible(not reached)
+            for row in fixed:
+                self.dis_add_row(row, fresh)
+            self.dis_more(DISCOVER_FIRST, fresh)
+            return False
+
+        def dis_more(self, count=5, fresh=False):
+            """Put the next few lists below the ones already there."""
+            while count > 0 and self.dis_pool_rows:
+                count -= self.dis_add_row(self.dis_pool_rows.pop(0), fresh)
+            self.dis_more_btn.set_visible(bool(self.dis_pool_rows))
+            return True
+
+        def dis_loader(self, spec):
+            """How to fetch what a list holds: f(page, fresh) -> (wallpapers, whether more follow).
+            Your Workshop filters are applied on top of the list's own tags."""
+            required, excluded = self.dis_ctx
+
+            def allowed(items):
+                return [i for i in items if not set(i["tags"]) & set(excluded)
+                        and set(required) <= set(i["tags"])]
+            if spec["kind"] == "creator":
+                return lambda page, fresh=False: (allowed(creator_items(spec["id"], fresh)), False)
+            if spec["kind"] == "collection":
+                return lambda page, fresh=False: (allowed(collection_items(spec["id"], fresh)), False)
+            tags = required + [t for t in spec["tags"] if t not in required]
+            without = excluded + [t for t in spec["excluded"] if t not in excluded and t not in tags]
+
+            def load(page, fresh=False):
+                found = workshop_query(spec["text"], spec["sort"], spec["days"], tags, without, page,
+                                       fresh, created=spec.get("created"))
+                return found["items"], page < found["pages"]
+            return load
+
+        def dis_add_row(self, spec, fresh=False):
+            """Add one list as a row. False when your filters rule the whole list out."""
+            gen = self.dis_gen
+            if set(spec.get("tags", ())) & set(self.dis_ctx[1]):
+                return False
+            strip = Gtk.Box(spacing=6)
+            note = label("Loading…", "dim")
+            strip.append(note)
+            links = spec["kind"] == "links"
+            row = self.dis_make_row(spec["title"], strip,
+                                    None if links else lambda: self.dis_open_list(spec))
+            self.dis_rows.append(row)
+            load = None if links else self.dis_loader(spec)
+            self.dis_waiting += 1
+
+            def work():
+                try:
+                    if links:
+                        found = discover_links(spec["entries"], fresh)
+                    else:
+                        found = load(1, fresh)[0]
+                        if spec["kind"] == "collection":    # a different handful every time
+                            found = random.sample(found, min(len(found), DISCOVER_COUNT))
+                    err = None
+                except (OSError, ValueError) as e:
+                    found, err = [], str(getattr(e, "reason", e))
+                GLib.idle_add(self.dis_fill, gen, row, strip, note, found, err, links)
+            threading.Thread(target=work, daemon=True).start()
+            return True
 
         def dis_wheel(self, ctl, _dx, dy):
             if ctl.get_current_event_state() & Gdk.ModifierType.SHIFT_MASK:
@@ -2339,15 +2810,16 @@ def main_gui():
             adj.set_value(adj.get_value() + dy * adj.get_page_size() ** (2 / 3))
             return True
 
-        def dis_make_row(self, title, strip, sort, days, extra):
+        def dis_make_row(self, title, strip, on_more):
             row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             head = Gtk.Box(spacing=4)
             head.append(label(title, "wp-title", hexpand=True))
-            more = Gtk.Button(label="View more ›", tooltip_text="Browse all of these in the Workshop tab")
-            more.add_css_class("flat")
-            more.add_css_class("linkbtn")
-            more.connect("clicked", lambda _b: self.dis_view_more(sort, days, extra))
-            head.append(more)
+            if on_more:
+                more = Gtk.Button(label="View more ›", tooltip_text="Show this whole list")
+                more.add_css_class("flat")
+                more.add_css_class("linkbtn")
+                more.connect("clicked", lambda _b: on_more())
+                head.append(more)
             scroll = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER,
                                         hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
             scroll.set_child(strip)
@@ -2369,23 +2841,122 @@ def main_gui():
             row.append(scroll)
             return row
 
-        def dis_fill(self, gen, strip, note, result, err):
+        def dis_fill(self, gen, row, strip, note, found, err, links):
             if gen != self.dis_gen:
                 return False
-            if err or not result["items"]:
-                note.set_text("Could not load this row: " + err if err else "Nothing found.")
+            self.dis_waiting -= 1
+            if err:
+                note.set_text("Could not load this list: " + err)
+                return False
+            if not found:                 # nothing to show (or all of it filtered out)
+                self.dis_rows.remove(row)
                 return False
             strip.remove(note)
-            for it in result["items"][:DISCOVER_COUNT]:
-                cell, pic, mark, bar = self.ws_make_tile(it)
-                click = Gtk.GestureClick()
-                click.connect("released", lambda _g, _n, _x, _y, it=it: self.ws_show(it))
-                cell.add_controller(click)
-                cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-                strip.append(cell)
-                self.dis_tiles.append({"pic": pic, "mark": mark, "bar": bar, "item": it})
-                self.ws_mark(it["id"])
-                self.ws_pool.submit(self.dis_thumb_job, it, gen)
+            for it in found[:DISCOVER_COUNT]:
+                strip.append(self.dis_link_tile(it, gen) if links else self.dis_tile(it, gen))
+            return False
+
+        def dis_tile(self, it, gen, full=False):
+            """A wallpaper tile that shows its details on a click."""
+            cell, pic, mark, bar = self.ws_make_tile(it)
+            click = Gtk.GestureClick()
+            click.connect("released", lambda _g, _n, _x, _y: self.ws_show(it))
+            cell.add_controller(click)
+            cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+            self.dis_tiles.append({"pic": pic, "mark": mark, "bar": bar, "item": it, "full": full})
+            self.ws_mark(it["id"])
+            self.ws_pool.submit(self.dis_thumb_job, it, gen)
+            return cell
+
+        def dis_link_tile(self, entry, gen):
+            """A tile standing for a creator, a collection or a search; a click opens it."""
+            pic = Gtk.Picture(content_fit=Gtk.ContentFit.FILL, can_shrink=False)
+            pic.set_size_request(WS_TILE, WS_TILE)
+            what = {"creator": "Creator", "collection": "Collection"}.get(entry["kind"], "List")
+            cell = Gtk.Overlay(tooltip_text=f"{entry['title']}\n{what}: click to see the wallpapers")
+            cell.add_css_class("tile")
+            cell.set_overflow(Gtk.Overflow.HIDDEN)
+            cell.set_size_request(WS_TILE, WS_TILE)
+            cell.set_child(pic)
+            title = Gtk.Label(label=entry["title"], xalign=0, ellipsize=3,
+                              valign=Gtk.Align.END, halign=Gtk.Align.FILL)
+            title.add_css_class("thumb-title")
+            cell.add_overlay(title)
+            badge = Gtk.Label(label=what, valign=Gtk.Align.START, halign=Gtk.Align.START)
+            badge.add_css_class("badge")
+            cell.add_overlay(badge)
+            click = Gtk.GestureClick()
+            click.connect("released", lambda _g, _n, _x, _y: self.dis_open_list(entry))
+            cell.add_controller(click)
+            cell.set_cursor(Gdk.Cursor.new_from_name("pointer"))
+
+            def job():
+                path = workshop_thumb({"id": entry["cover"], "preview": entry["preview"]})
+                pb = self.scaled(path, WS_TILE, WS_TILE, cover=True) if path else None
+                if pb is not None:
+                    GLib.idle_add(lambda: gen == self.dis_gen and pic.set_paintable(
+                        Gdk.Texture.new_for_pixbuf(pb)) and False)
+            self.ws_pool.submit(job)
+            return cell
+
+        def dis_open_list(self, spec):
+            """Show one whole list in place of the rows."""
+            self.dis_close_list()
+            title = spec["title"] + ("'s wallpapers" if spec["kind"] == "creator" else "")
+            self.dis_list = {"load": self.dis_loader(spec), "page": 0, "busy": False, "seen": set()}
+            self.dis_list_title.set_text(title)
+            self.dis_list_scroll.get_vadjustment().set_value(0)
+            self.dis_stack.set_visible_child_name("list")
+            self.dis_list_more()
+
+        def dis_close_list(self):
+            self.dis_list = None
+            self.dis_tiles = [t for t in self.dis_tiles if not t["full"]]
+            while (child := self.dis_flow.get_first_child()) is not None:
+                self.dis_flow.remove(child)
+            self.dis_list_btn.set_visible(False)
+
+        def dis_back(self):
+            self.dis_close_list()
+            self.dis_stack.set_visible_child_name("rows")
+
+        def dis_list_more(self):
+            """Fetch the next page of the open list."""
+            state, gen = self.dis_list, self.dis_gen
+            if not state or state["busy"]:
+                return True
+            state["busy"] = True
+            state["page"] += 1
+            page = state["page"]
+            self.dis_list_btn.set_visible(False)
+            self.dis_list_note.set_text("Loading…")
+
+            def work():
+                try:
+                    found, more, err = *state["load"](page), None
+                except (OSError, ValueError) as e:
+                    found, more, err = [], False, str(getattr(e, "reason", e))
+                GLib.idle_add(self.dis_list_fill, gen, state, found, more, err)
+            threading.Thread(target=work, daemon=True).start()
+            return True
+
+        def dis_list_fill(self, gen, state, found, more, err):
+            if gen != self.dis_gen or state is not self.dis_list:
+                return False
+            state["busy"] = False
+            if err:
+                state["page"] -= 1
+                self.dis_list_note.set_text("Could not load this list: " + err)
+                self.dis_list_btn.set_label("Try again")
+                self.dis_list_btn.set_visible(True)
+                return False
+            for it in found:
+                if it["id"] not in state["seen"]:
+                    state["seen"].add(it["id"])
+                    self.dis_flow.append(self.dis_tile(it, gen, full=True))
+            self.dis_list_note.set_text("" if state["seen"] else "Nothing here with your filters.")
+            self.dis_list_btn.set_label("Load more")
+            self.dis_list_btn.set_visible(bool(more))
             return False
 
         def dis_thumb_job(self, it, gen):
@@ -2730,7 +3301,28 @@ def main_gui():
                 cm = self.session.get_cookie_manager()
                 cm.connect("changed", lambda _m: self.keep_cookies_soon())
                 self.keep_cookies_soon()
+                self.steam_signin()
             return self.session
+
+        def steam_signin(self, then=None):
+            """Take over the sign-in of the Steam client, so there is nothing to type in. It is
+            also the account whose subscriptions Steam downloads. False when Steam has none to
+            give; otherwise then() runs once the web views are signed in."""
+            got = steam_client_login()
+            if not got or self.session is None:
+                return False
+            cookie = Soup.Cookie.new("steamLoginSecure", got[0], "steamcommunity.com", "/", got[1])
+            cookie.set_secure(True)
+            cookie.set_http_only(True)
+            self.session.get_cookie_manager().add_cookie(
+                cookie, None, lambda *_a: then() if then else None, None)
+            return True
+
+        def svc_again(self, job):
+            """Reload the hidden page and send the request once more, now signed in."""
+            if job is self.ws_job:
+                job["sent"] = False
+                self.svc.load_uri(WORKSHOP_HOME_PAGE)
 
         def keep_cookies_soon(self):
             if not getattr(self, "keep_timer", 0):
@@ -2762,8 +3354,9 @@ def main_gui():
 
         def ws_action(self, wid, action, title="", retry=False):
             """Subscribe to or unsubscribe from a Workshop wallpaper, without leaving the app."""
-            if WebKit is None:
-                try:    # no WebKitGTK: the Steam client can do it
+            login = None if retry else steam_client_login()
+            if WebKit is None and not login:
+                try:    # no WebKitGTK and no sign-in to borrow: the Steam client can do it
                     Gio.AppInfo.launch_default_for_uri("steam://url/CommunityFilePage/" + wid, None)
                     self.ws_say("Opened the wallpaper in Steam. Install gir1.2-webkit-6.0 to "
                                 "subscribe from inside this app.")
@@ -2773,13 +3366,8 @@ def main_gui():
             if self.ws_job:
                 self.ws_say("Still working on the previous request…")
                 return
-            if self.svc is None:
-                self.svc = WebKit.WebView(network_session=self.web_session())
-                self.svc.get_settings().set_auto_load_images(False)
-                self.svc.connect("load-changed", self.on_svc_load)
-                self.svc.connect("load-failed", self.on_svc_failed)
             self.ws_job = {"id": wid, "action": action, "title": title or wid, "retry": retry,
-                           "sent": False,
+                           "sent": False, "steam": False,
                            "timer": GLib.timeout_add_seconds(45, self.ws_job_end,
                                                              "Steam did not answer.", True)}
             self.ws_button.set_sensitive(False)
@@ -2787,6 +3375,30 @@ def main_gui():
                     if self.ws_batch > 1 else "")
             self.ws_say(("Subscribing to " if action == "subscribe" else "Unsubscribing from ")
                         + self.ws_job["title"] + step + "…")
+            if login:       # the Steam client is signed in: one quick request does it
+                job = self.ws_job
+
+                def work():
+                    GLib.idle_add(self.on_direct, job, steam_direct(wid, action, login[0]))
+                threading.Thread(target=work, daemon=True).start()
+            else:
+                self.svc_start()
+
+        def on_direct(self, job, answer):
+            if job is self.ws_job:
+                if answer["success"] == 1 or answer["status"] == 429 or WebKit is None:
+                    self.ws_answer(job, answer)
+                else:               # did not work that way: go through a Steam page instead
+                    self.svc_start()
+            return False
+
+        def svc_start(self):
+            """Send the waiting request from a signed-in Steam page in a hidden web view."""
+            if self.svc is None:
+                self.svc = WebKit.WebView(network_session=self.web_session())
+                self.svc.get_settings().set_auto_load_images(False)
+                self.svc.connect("load-changed", self.on_svc_load)
+                self.svc.connect("load-failed", self.on_svc_failed)
             if self.svc_loaded and time.time() - self.svc_loaded < 600:
                 self.svc_send()             # the signed-in page is still open: no reload needed
             else:
@@ -2822,6 +3434,10 @@ def main_gui():
             except (GLib.Error, ValueError) as e:
                 self.ws_job_end("Steam's answer could not be read (" + str(getattr(e, "message", e)) + ")")
                 return
+            self.ws_answer(job, answer)
+
+        def ws_answer(self, job, answer):
+            """Act on Steam's answer to a subscribe or unsubscribe request."""
             wid, action, title = job["id"], job["action"], job["title"]
             what = "Could not subscribe: " if action == "subscribe" else "Could not unsubscribe: "
             if answer.get("busy") or answer.get("status") == 429:
@@ -2831,12 +3447,17 @@ def main_gui():
                 return
             if answer.get("login"):
                 self.svc_loaded = 0
+                if not job["steam"]:        # first see whether the Steam client is signed in
+                    job["steam"] = True
+                    if self.steam_signin(lambda: self.svc_again(job)):
+                        return
                 if job["retry"]:
                     self.ws_job_end("Still not signed in to Steam. Click “Sign in” and try again.")
                 else:
                     self.ws_after_login = (wid, action, title)
-                    self.ws_job_end("Sign in to Steam in the window that opened. "
-                                    "The request continues by itself afterwards.")
+                    self.ws_job_end("Steam is not running or not signed in, so sign in to Steam "
+                                    "in the window that opened. The request continues by "
+                                    "itself afterwards.")
                     self.open_workshop(WORKSHOP_LOGIN)
                 return
             if answer.get("success") != 1:
@@ -3531,7 +4152,9 @@ def main_gui():
             return None
 
         def on_prop(self, p, value):
-            """A wallpaper setting changed: remember it and restart the wallpaper shortly."""
+            """A wallpaper setting changed: remember it and show it on the wallpaper at once.
+            The running engine takes the new value directly; only if that is not possible
+            (older engine, or another wallpaper is showing) is the wallpaper restarted."""
             key = self.cfg["video"]
             if self.loading or not key:
                 return
@@ -3544,7 +4167,9 @@ def main_gui():
                 self.cfg["props"][key] = over
             else:
                 self.cfg["props"].pop(key, None)
-            self.engine_dirty = True
+            showing = playlist_effective(self.cfg)["video"] == key
+            if not (showing and engine_apply_live(key, {p["name"]: value})):
+                self.engine_dirty = True
             if self.save_timer:
                 GLib.source_remove(self.save_timer)
             self.save_timer = GLib.timeout_add(700, self.flush_config)
@@ -3553,9 +4178,15 @@ def main_gui():
             key = self.cfg["video"]
             if not key:
                 return
+            changed = prop_overrides(self.cfg, key)
+            defaults = {n: p.get("value") for n, p in read_project(key)[1].items()
+                        if n in changed and isinstance(p, dict) and "value" in p}
             self.cfg["props"].pop(key, None)
             save_config(self.cfg)
             self.show_props()
+            showing = playlist_effective(self.cfg)["video"] == key
+            if showing and len(defaults) == len(changed) and engine_apply_live(key, defaults):
+                return
             if is_running():
                 self.on_start(None)
 
