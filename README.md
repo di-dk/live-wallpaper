@@ -33,7 +33,8 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - Previews play in the side panel (videos and animated previews), and black first frames are
   skipped when making thumbnails
 - Every tile shows the wallpaper's size; sort your library by name, size, date added or popularity
-  (sign in to Steam once inside the app; Steam downloads the wallpapers, so keep it running)
+  (the app uses the sign-in of the Steam client on this computer, and asks you to sign in
+  itself only when Steam is not signed in; Steam downloads the wallpapers, so keep it running)
 - New Workshop downloads appear automatically
 - A button to copy a wallpaper's name and Workshop ID
 - Optional start at login
