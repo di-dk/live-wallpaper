@@ -40,6 +40,10 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - A background watcher puts the wallpaper back after the screen locks, sleeps or a display is
   switched, and restarts it if the wallpaper program dies
 - Falls back to an active display when the saved one is not connected
+- Pause on fullscreen (COSMIC): the wallpaper stops drawing while a fullscreen window has the
+  focus, and carries on when it loses it. Switch it off with the checkbox in the bottom bar
+- Optional rendering on the integrated GPU on machines with an Nvidia card: set
+  `"gpu": "integrated"` in `~/.config/wallpaper-gui/config.json` (`"auto"` is the default)
 
 ## Requirements
 
@@ -50,6 +54,8 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - `linux-wallpaperengine` built in `~/.local/src/lwpe/build/output` (scene and web wallpapers, optional)
 - A copy of Wallpaper Engine on Steam, for the Workshop content
 - `cosmic-randr` to list monitors
+- `gcc`, `wayland-scanner` and `libwayland-dev` to build the fullscreen helper (optional; without
+  them the wallpaper is not paused for fullscreen windows)
 
 ## Install
 
@@ -57,8 +63,15 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 ./install.sh
 ```
 
-This copies the app to `~/.local/bin/wallpaper-gui`, installs its icon, and adds a
-"Live Wallpaper" entry to your app menu.
+This copies the app to `~/.local/bin/wallpaper-gui`, installs its icon, adds a
+"Live Wallpaper" entry to your app menu, and builds `fullscreen-watch/` into
+`~/.local/bin/wallpaper-fullscreen-watch` when the build tools are there.
+
+`wallpaper-fullscreen-watch` reads the window list from the compositor
+(`ext_foreign_toplevel_list_v1` and `zcosmic_toplevel_info_v1`) and prints `1` or `0` as a
+fullscreen window gains or loses the focus. The background watcher then pauses mpv, or sends
+`@pause 1` to the patched engine's control pipe. `wallpaper-fullscreen-watch --list` shows what
+it sees.
 
 ## Engine patch
 
@@ -129,6 +142,10 @@ bundled browser library loads correctly.
 - Switching one of a scene's effects on or off reloads that scene (other settings apply at once).
 - Layers that a scene's scripts create while running (some audio visualizers) are not drawn.
 - Monitor detection only works on COSMIC.
+- Pause on fullscreen needs COSMIC's window-list protocol and the background watcher. A fullscreen
+  window that is not focused (another workspace, or behind another window) does not pause.
+- On the integrated GPU, heavy scenes may stutter; the frames are still shown through the card the
+  screens are plugged into.
 
 ## Artwork
 

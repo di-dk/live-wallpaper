@@ -22,4 +22,11 @@ Keywords=wallpaper;background;animated;live;video;scene;engine;
 StartupNotify=true
 StartupWMClass=local.wallpaper.gui
 EOF
+# The fullscreen helper is optional: without it the wallpaper is not paused for fullscreen windows.
+if command -v gcc >/dev/null && command -v wayland-scanner >/dev/null && pkg-config --exists wayland-client; then
+    "$here/fullscreen-watch/build.sh" "$bin/wallpaper-fullscreen-watch" \
+        || echo "Could not build the fullscreen helper; pause on fullscreen stays off."
+else
+    echo "gcc, wayland-scanner or libwayland-dev missing: pause on fullscreen stays off."
+fi
 echo "Installed. Open \"Live Wallpaper\" from your app menu."

@@ -42,6 +42,10 @@ ENGINE_BIN = os.path.join(ENGINE_DIR, "linux-wallpaperengine")
 ENGINE_PID = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.pid")
 ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
 # Pipe the engine listens on for setting changes while a wallpaper runs (LWPE_CONTROL).
+# Small helper (source in ~/src/live-wallpaper/fullscreen-watch) that prints "1"/"0" as a
+# fullscreen window gains or loses the focus; the watcher pauses the wallpaper on it.
+FULLSCREEN_WATCH = os.environ.get("WALLPAPER_FULLSCREEN_WATCH") or os.path.expanduser(
+    "~/.local/bin/wallpaper-fullscreen-watch")
 ENGINE_CONTROL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.ctl")
 KINDS = ["all", "video", "scene", "web"]
 KIND_LABELS = ["All types", "Video", "Scene", "Web"]
@@ -162,7 +166,7 @@ FITS = ["fill", "fit", "stretch"]
 FIT_LABELS = ["Fill (crop to cover)", "Fit (show whole video)", "Stretch"]
 
 DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
-            "autostart": False, "folders": None, "tweaks": {}, "props": {},
+            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "folders": None, "tweaks": {}, "props": {},
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
             "sort": "name",           # order of the Installed tab: one of SORTS
@@ -1115,11 +1119,47 @@ def engine_apply_live(key, values):
     return engine_send([f"{n}={engine_value(v)}" for n, v in values.items()])
 
 
+def gpu_env(cfg, env):
+    """Render the wallpaper on the integrated GPU when cfg["gpu"] is "integrated".
+    The screens hang off the Nvidia card, so Mesa is picked for EGL/GLX/Vulkan and pointed
+    at the first non-Nvidia card; the compositor copies the finished frames across."""
+    if cfg.get("gpu") != "integrated":
+        return env
+    card = integrated_gpu()
+    if not card:
+        return env
+    env["__EGL_VENDOR_LIBRARY_FILENAMES"] = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+    env["__GLX_VENDOR_LIBRARY_NAME"] = "mesa"
+    env["DRI_PRIME"] = card
+    return env
+
+
+def integrated_gpu():
+    """DRI_PRIME name ("pci-0000_00_02_0") of the first graphics card that is not Nvidia."""
+    try:
+        for name in sorted(os.listdir("/sys/class/drm")):
+            if not re.fullmatch(r"card\d+", name):
+                continue
+            dev = os.path.realpath(f"/sys/class/drm/{name}/device")
+            with open(os.path.join(dev, "vendor")) as f:
+                if f.read().strip() != "0x10de":
+                    return "pci-" + os.path.basename(dev).replace(":", "_").replace(".", "_")
+    except OSError:
+        pass
+    return None
+
+
+def pause_wallpaper(paused):
+    """Pause or resume whichever wallpaper program is running (scene/web engine, or mpv)."""
+    engine_send(["@pause " + ("1" if paused else "0")])
+    mpv_send([["set_property", "pause", bool(paused)]])
+
+
 def engine_env(cfg, key):
     """Environment for the engine. Web wallpapers need its bundled browser library
     (CEF) found in the engine folder and loaded before the system C library, and are
     handed their settings as JSON."""
-    env = dict(os.environ)
+    env = gpu_env(cfg, dict(os.environ))
     env["LWPE_CONTROL"] = ENGINE_CONTROL
     kind, props = read_project(key)
     if get_tweaks(cfg, key)["still"]:
@@ -1282,8 +1322,8 @@ def start_wallpaper(cfg):
     if tweak_vf(t):
         opts.append("vf=" + tweak_vf(t))
     cmd = [MPVPAPER, "-f", "-o", " ".join(opts), cfg["monitor"], cfg["video"]]
-    subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen(cmd, env=gpu_env(cfg, dict(os.environ)), stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return None
 
 
@@ -1346,7 +1386,49 @@ def main_watch(apply_now):
         except OSError:
             pass
 
-    state = {"pending": 0, "down": 0}
+    state = {"pending": 0, "down": 0, "fullscreen": False, "paused": False, "helper": None}
+
+    def sync_pause():
+        """Pause while a fullscreen window has the focus, if the setting is on. Called on every
+        change and on every check, so a wallpaper started in the meantime is paused too."""
+        want = state["fullscreen"] and load_config().get("pause_fullscreen", True)
+        if want != state["paused"]:
+            state["paused"] = want
+            log("fullscreen window: wallpaper " + ("paused" if want else "resumed"))
+            pause_wallpaper(want)
+        elif want:
+            pause_wallpaper(True)
+
+    def on_helper_line(channel, condition):
+        try:
+            data = os.read(channel.fileno(), 4096) if condition & GLib.IO_IN else b""
+        except OSError:
+            data = b""
+        if not data:                    # the helper went away; check() starts it again
+            state["helper"] = None
+            state["fullscreen"] = False
+            sync_pause()
+            return False
+        lines = data.split()
+        if lines:                       # several changes may arrive at once; the last one counts
+            state["fullscreen"] = lines[-1] == b"1"
+            sync_pause()
+        return True
+
+    def start_helper():
+        if state["helper"] is not None or not os.access(FULLSCREEN_WATCH, os.X_OK):
+            return
+        try:
+            import ctypes
+            libc = ctypes.CDLL("libc.so.6")
+            # PR_SET_PDEATHSIG: the helper is told to quit when this watcher goes away
+            proc = subprocess.Popen([FULLSCREEN_WATCH], stdin=subprocess.DEVNULL, bufsize=0,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    preexec_fn=lambda: libc.prctl(1, signal.SIGTERM))
+        except OSError:
+            return
+        state["helper"] = proc
+        GLib.io_add_watch(proc.stdout, GLib.PRIORITY_DEFAULT, GLib.IO_IN | GLib.IO_HUP, on_helper_line)
 
     def apply(reason):
         cfg = load_config()
@@ -1370,6 +1452,10 @@ def main_watch(apply_now):
         key = playlist_tick()
         if key:
             log("playlist: " + os.path.basename(key))
+        if state["helper"] is None or state["helper"].poll() is not None:
+            state["helper"] = None
+            start_helper()
+        sync_pause()
         cfg = load_config()
         if cfg.get("active") and not is_running() and not state["pending"]:
             state["down"] += 1
@@ -1394,8 +1480,13 @@ def main_watch(apply_now):
         err = start_wallpaper(cfg)
         log("applied at start: " + (err or "wallpaper started"))
 
+    start_helper()
     GLib.timeout_add_seconds(5, check)
-    GLib.MainLoop().run()
+    try:
+        GLib.MainLoop().run()
+    finally:
+        if state["helper"] is not None:
+            state["helper"].terminate()
     return 0
 
 
@@ -1943,6 +2034,11 @@ def main_gui():
             bottom.append(self.status)
             self.auto = Gtk.CheckButton(label="Start at login", active=self.cfg["autostart"])
             bottom.append(self.auto)
+            self.pause_fs = Gtk.CheckButton(label="Pause on fullscreen",
+                                            active=self.cfg.get("pause_fullscreen", True))
+            self.pause_fs.set_tooltip_text("Pause the wallpaper while a fullscreen window is in front")
+            self.pause_fs.connect("toggled", self.on_pause_fs)
+            bottom.append(self.pause_fs)
             stop = Gtk.Button(label="Stop")
             stop.connect("clicked", self.on_stop)
             bottom.append(stop)
@@ -4244,6 +4340,10 @@ def main_gui():
                 else:
                     self.status.set_text("Wallpaper is stopped")
             return True
+
+        def on_pause_fs(self, btn):
+            self.cfg["pause_fullscreen"] = btn.get_active()
+            save_config(self.cfg)       # the background watcher reads it within 5 seconds
 
         def collect(self):
             sel = self.drop.get_selected()

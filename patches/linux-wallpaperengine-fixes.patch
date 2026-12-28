@@ -52,7 +52,7 @@ index 6a73fe92..97b874d9 100644
      int m_argc;
      /** Program arguments on startup */
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.cpp b/src/WallpaperEngine/Application/WallpaperApplication.cpp
-index c9107afc..a6394696 100644
+index c9107afc..8352326c 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.cpp
 +++ b/src/WallpaperEngine/Application/WallpaperApplication.cpp
 @@ -26,6 +26,10 @@
@@ -66,17 +66,22 @@ index c9107afc..a6394696 100644
  #define STB_IMAGE_WRITE_IMPLEMENTATION
  #include <stb_image_write.h>
  #include <thread>
-@@ -33,6 +37,9 @@
+@@ -33,6 +37,14 @@
  #define FULLSCREEN_CHECK_WAIT_TIME 250
  
  float g_Time;
 +// Set when a property changed that the running scene only reads while it is being set up
 +// (an effect switched on or off). The scene is then loaded again in place.
 +bool g_ReloadRequested = false;
++// Set by "@pause 1" on the control pipe: a controlling program saw a fullscreen window on a
++// compositor whose window list this program cannot read (COSMIC). Cleared by "@pause 0".
++static bool s_ExternalPause = false;
++// how long a paused wallpaper sleeps between looks at the control pipe, in microseconds
++#define EXTERNAL_PAUSE_WAIT_TIME 100000
  float g_TimeLast;
  float g_Daytime;
  
-@@ -225,7 +232,7 @@ void WallpaperApplication::loadBackgrounds () {
+@@ -225,7 +237,7 @@ void WallpaperApplication::loadBackgrounds () {
  
  ProjectUniquePtr WallpaperApplication::loadBackground (const std::string& bg) {
      auto container = this->setupAssetLocator (bg);
@@ -85,7 +90,7 @@ index c9107afc..a6394696 100644
  
      // when a background is loaded, reset the screenshot variables
      // this allows taking screenshots after a background changes
-@@ -348,7 +355,7 @@ bool WallpaperApplication::preflightWallpaper (const std::string& path) {
+@@ -348,7 +360,7 @@ bool WallpaperApplication::preflightWallpaper (const std::string& path) {
      try {
  	// avoid mutating state, just ensure project.json parses
  	auto container = this->setupAssetLocator (path);
@@ -94,7 +99,7 @@ index c9107afc..a6394696 100644
  	if (!json.contains ("type") || !json.contains ("file")) {
  	    sLog.error ("Preflight failed for ", path, ": missing required fields");
  	    return false;
-@@ -499,6 +506,141 @@ void WallpaperApplication::updatePlaylists () {
+@@ -499,6 +511,146 @@ void WallpaperApplication::updatePlaylists () {
      }
  }
  
@@ -206,6 +211,11 @@ index c9107afc..a6394696 100644
 +	return;
 +    }
 +
++    if (line.rfind ("@pause ", 0) == 0) {
++	s_ExternalPause = this->m_context.settings.render.pauseOnFullscreen && line.substr (7) == "1";
++	return;
++    }
++
 +    if (line == "@reload") {
 +	g_ReloadRequested = true;
 +	return;
@@ -236,7 +246,20 @@ index c9107afc..a6394696 100644
  void WallpaperApplication::setupPropertiesForProject (const Project& project) {
      // show properties if required
      for (const auto& [key, cur] : project.properties) {
-@@ -876,6 +1018,8 @@ void WallpaperApplication::render () {
+@@ -857,8 +1009,10 @@ void WallpaperApplication::render () {
+     static struct tm* timeinfo;
+ 
+     if (this->m_isPaused) {
+-	usleep (FULLSCREEN_CHECK_WAIT_TIME);
+-	if (this->m_fullScreenDetector->anythingFullscreen () && this->m_context.state.general.keepRunning) {
++	usleep (s_ExternalPause ? EXTERNAL_PAUSE_WAIT_TIME : FULLSCREEN_CHECK_WAIT_TIME);
++	this->pollControl ();
++	if ((s_ExternalPause || this->m_fullScreenDetector->anythingFullscreen ())
++	    && this->m_context.state.general.keepRunning) {
+ 	    return;
+ 	}
+ 	m_renderContext->setPause (false);
+@@ -876,6 +1030,8 @@ void WallpaperApplication::render () {
  
  	this->m_isPaused = false;
      } else {
@@ -245,6 +268,16 @@ index c9107afc..a6394696 100644
  	// update g_Daytime
  	time (&seconds);
  	timeinfo = localtime (&seconds);
+@@ -928,7 +1084,8 @@ void WallpaperApplication::render () {
+ 	}
+ #endif /* DEMOMODE */
+ 	// check for fullscreen windows and wait until there's none fullscreen
+-	if (this->m_fullScreenDetector->anythingFullscreen () && this->m_context.state.general.keepRunning) {
++	if ((s_ExternalPause || this->m_fullScreenDetector->anythingFullscreen ())
++	    && this->m_context.state.general.keepRunning) {
+ 	    this->m_isPaused = true;
+ 	    this->m_pauseStart = std::chrono::steady_clock::now ();
+ 
 diff --git a/src/WallpaperEngine/Application/WallpaperApplication.h b/src/WallpaperEngine/Application/WallpaperApplication.h
 index 1d1302a9..8f27050d 100644
 --- a/src/WallpaperEngine/Application/WallpaperApplication.h
