@@ -25,8 +25,12 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
   speed and time left in the side panel, and a Downloads menu in the top bar with one combined bar
   for the whole batch plus a row for each wallpaper
 - Select mode: tick several installed wallpapers and unsubscribe from all of them at once
-- A Discover tab with rows of fresh picks (trending, most subscribed, top rated, newest, and more),
-  using the same filters and the same subscribe panel as the Workshop tab
+- A Discover tab with the lists from Wallpaper Engine's own Discover tab: recent approved
+  wallpapers, popular right now, the recommended collection of the season, highlighted creators
+  and collections, best of each year, and themed lists that change with every refresh. More lists
+  load as you scroll. Creators, collections and "View more" open as a page inside the tab. The
+  lists come from Wallpaper Engine's public feed and from Steam; your Workshop filters apply
+- Subscribing uses the Steam client's sign-in with one quick request, so it is near instant
 - Workshop filters shown as cards of clickable pills, with one-click reset to the defaults
 - A background playlist: pick wallpapers, choose how often they change (1 minute to 1 day) and
   whether to shuffle; the background watcher rotates them even when the window is closed
