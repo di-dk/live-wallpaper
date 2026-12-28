@@ -14,7 +14,9 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - Scene and web wallpapers, run with [linux-wallpaperengine](https://github.com/Almamu/linux-wallpaperengine)
 - Each wallpaper's own settings (sliders, toggles, colours, choices), remembered per wallpaper
 - A per-wallpaper switch to draw scene characters as still images, as a fallback
-- For videos: alignment, scale, offset, flip, brightness, contrast, saturation, hue, gamma and speed, applied live
+- For every wallpaper: alignment, scale, offset, rotation and flips, applied live
+  (scene and web wallpapers need the patched engine)
+- For videos also: brightness, contrast, saturation, hue, gamma and speed, applied live
 - A Workshop tab that works like Wallpaper Engine's: browse and search every Workshop wallpaper in a
   thumbnail grid, sort by trending, most subscribed, top rated or newest, and filter with every
   Workshop tag (type, age rating, category, genre, resolution, features, asset and script tags);
@@ -49,8 +51,8 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
     either one
   - Performance: the running wallpaper's frames per second, which graphics card draws it and,
     on Intel graphics, how busy the wallpaper keeps that card (updated every second while the
-    menu is open; scene and web wallpapers need the patched engine, which is limited to 30
-    frames per second)
+    menu is open; scene and web wallpapers need the patched engine)
+  - Maximum frames per second for scene and web wallpapers (30 unless you change it)
 
 ## Requirements
 
@@ -146,7 +148,9 @@ bundled browser library loads correctly.
   to part of an image.
 - Audio-reactive particles were added but have not been checked against real playback yet.
 - Web wallpapers that use video formats the engine's browser cannot play show no video.
-- Scale, offset, flip and the colour controls only work for video wallpapers.
+- The colour controls and playback speed only work for video wallpapers.
+- A video turned by anything other than a quarter turn goes through a software filter, which
+  costs processor time on large videos.
 - Switching one of a scene's effects on or off reloads that scene (other settings apply at once).
 - Layers that a scene's scripts create while running (some audio visualizers) are not drawn.
 - Monitor detection only works on COSMIC.

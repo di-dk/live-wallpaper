@@ -46,6 +46,17 @@ ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
 # "<fullscreen> <focus> <app_id>" as windows gain or lose the focus; the watcher pauses the
 # wallpaper on it. This app's own window never counts as "another window".
 OWN_APP_ID = "local.wallpaper.gui"
+# Choices for the most frames per second a scene or web wallpaper may draw.
+FPS_CHOICES = [15, 24, 30, 45, 60, 90, 120, 144, 165, 240]
+
+
+def fps_limit(cfg):
+    try:
+        return max(5, min(480, int(cfg.get("fps", 30))))
+    except (TypeError, ValueError):
+        return 30
+
+
 FULLSCREEN_WATCH = os.environ.get("WALLPAPER_FULLSCREEN_WATCH") or os.path.expanduser(
     "~/.local/bin/wallpaper-fullscreen-watch")
 # The engine writes its frames per second here once a second (LWPE_STATS).
@@ -170,7 +181,7 @@ FITS = ["fill", "fit", "stretch"]
 FIT_LABELS = ["Fill (crop to cover)", "Fit (show whole video)", "Stretch"]
 
 DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
-            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "pause_focus": False, "folders": None, "tweaks": {}, "props": {},
+            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "pause_focus": False, "fps": 30, "folders": None, "tweaks": {}, "props": {},
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
             "sort": "name",           # order of the Installed tab: one of SORTS
@@ -180,7 +191,8 @@ DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
             "theme": {"mode": "dark", "accent": "#ff6a2b"},
             # True while a wallpaper is meant to be showing; the watcher keeps it that way
             "active": False}
-TWEAK_DEFAULTS = {"fit": "fill", "scale": 100, "x": 0, "y": 0, "fliph": False, "flipv": False,
+TWEAK_DEFAULTS = {"fit": "fill", "scale": 100, "x": 0, "y": 0, "rotate": 0,
+                  "fliph": False, "flipv": False,
                   "brightness": 0, "contrast": 0, "saturation": 0, "hue": 0, "gamma": 0,
                   "speed": 100,
                   # Scenes: draw animated ("puppet") characters as still images. The engine's
@@ -865,13 +877,26 @@ def tweak_props(t):
         "video-zoom": round(math.log2(scale / 100.0), 4),
         "video-pan-x": round(float(t["x"]) / 100.0, 4),
         "video-pan-y": round(float(t["y"]) / 100.0, 4),
+        # quarter turns are free; any other angle goes through a filter (tweak_vf)
+        "video-rotate": int(t["rotate"]) % 360 if int(t["rotate"]) % 90 == 0 else 0,
         **{name: int(min(max(float(t[name]), -100), 100)) for name, _label in VIDEO_COLOUR},
         "speed": round(min(max(float(t["speed"]), 10.0), 400.0) / 100.0, 2),
     }
 
 
 def tweak_vf(t):
-    return ",".join(n for n, on in (("hflip", t["fliph"]), ("vflip", t["flipv"])) if on)
+    filters = [n for n, on in (("hflip", t["fliph"]), ("vflip", t["flipv"])) if on]
+    if int(t["rotate"]) % 90:
+        filters.append(f"lavfi=[rotate={math.radians(int(t['rotate'])):.5f}:c=black]")
+    return ",".join(filters)
+
+
+def engine_transform(t):
+    """A wallpaper's scale, offsets, rotation and flips as the engine reads them
+    (LWPE_TRANSFORM at start, "@transform ..." on the control pipe afterwards)."""
+    scale = min(max(float(t["scale"]), 10.0), 1000.0)
+    return (f"{scale:g} {float(t['x']):g} {float(t['y']):g} {float(t['rotate']):g} "
+            f"{int(bool(t['fliph']))} {int(bool(t['flipv']))}")
 
 
 def mpv_get(prop):
@@ -948,6 +973,16 @@ def engine_environ(pid):
             return {e.split(b"=", 1)[0].decode("utf-8", "replace") for e in f.read().split(b"\0") if e}
     except OSError:
         return set()
+
+
+def engine_fps_limit(pid):
+    """The --fps value a running engine was started with (30 when it was given none)."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            args = f.read().decode("utf-8", "replace").split("\0")
+        return int(args[args.index("--fps") + 1])
+    except (OSError, ValueError, IndexError):
+        return 30
 
 
 def engine_fps():
@@ -1265,6 +1300,7 @@ def engine_env(cfg, key):
     env = gpu_env(cfg, dict(os.environ))
     env["LWPE_CONTROL"] = ENGINE_CONTROL
     env["LWPE_STATS"] = ENGINE_STATS
+    env["LWPE_TRANSFORM"] = engine_transform(get_tweaks(cfg, key))
     kind, props = read_project(key)
     if get_tweaks(cfg, key)["still"]:
         env["LWPE_NO_PUPPET"] = "1"
@@ -1286,7 +1322,7 @@ def start_engine(cfg, key):
     stop_wallpaper()
     t = get_tweaks(cfg, key)
     cmd = ["./linux-wallpaperengine", "--screen-root", cfg["monitor"], "--bg", key,
-           "--scaling", t["fit"] if t["fit"] in FITS else "fill"]
+           "--scaling", t["fit"] if t["fit"] in FITS else "fill", "--fps", str(fps_limit(cfg))]
     if cfg["mute"]:
         cmd.append("--silent")
     kind, props = read_project(key)
@@ -2074,6 +2110,9 @@ def main_gui():
             self.scale = self.slider(25, 400, 5)
             self.off_x = self.slider(-100, 100, 1)
             self.off_y = self.slider(-100, 100, 1)
+            self.rotate = self.slider(-180, 180, 1)
+            for angle in (-90, 0, 90):
+                self.rotate.add_mark(angle, Gtk.PositionType.BOTTOM, None)
             self.video_only = []      # widgets hidden for scene and web wallpapers
 
             def add(text, widget, video_only=True):
@@ -2090,15 +2129,15 @@ def main_gui():
             self.still.set_child(label("Characters as still images", wrap=True, max_width_chars=30))
             self.still.connect("toggled", self.on_tweak)
             side.append(self.still)
-            add("Scale %", self.scale)
-            add("Offset X %", self.off_x)
-            add("Offset Y %", self.off_y)
+            add("Scale %", self.scale, video_only=False)
+            add("Offset X %", self.off_x, video_only=False)
+            add("Offset Y %", self.off_y, video_only=False)
+            add("Rotation °", self.rotate, video_only=False)
             self.fliph = Gtk.CheckButton(label="Flip horizontally")
             self.flipv = Gtk.CheckButton(label="Flip vertically")
             for w in (self.fliph, self.flipv):
                 w.connect("toggled", self.on_tweak)
                 side.append(w)
-                self.video_only.append(w)
 
             heading = label("Colour and speed", "section")
             side.append(heading)
@@ -3882,6 +3921,19 @@ def main_gui():
             box.append(self.perf_fps)
             box.append(self.perf_gpu)
             self.perf_timer, self.perf_last = 0, None
+            row = Gtk.Box(spacing=10)
+            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+            text.append(label("Maximum frames per second"))
+            text.append(label("For scene and web wallpapers; videos keep their own rate. "
+                              "Lower is lighter on the graphics card.", "dim", wrap=True))
+            row.append(text)
+            choices = sorted(set(FPS_CHOICES) | {fps_limit(self.cfg)})
+            self.fps_drop = Gtk.DropDown.new_from_strings([str(n) for n in choices])
+            self.fps_drop.set_selected(choices.index(fps_limit(self.cfg)))
+            self.fps_drop.set_valign(Gtk.Align.CENTER)
+            self.fps_drop.connect("notify::selected", self.on_setting_fps, choices)
+            row.append(self.fps_drop)
+            box.append(row)
             box.append(label("Graphics card", "section"))
             if integrated_gpu() and has_nvidia_gpu():
                 cards = Gtk.Box(spacing=2, halign=Gtk.Align.START)
@@ -3941,7 +3993,7 @@ def main_gui():
                 state = "Paused" if mpv_get("pause") else (
                     f"{fps:.0f} frames per second" if fps is not None else "Measuring…")
             elif fps is not None:
-                state = f"{fps:.0f} frames per second (limit 30)"
+                state = f"{fps:.0f} frames per second (limit {engine_fps_limit(pid)})"
             elif "LWPE_STATS" not in engine_environ(pid):
                 # started by an older copy of this app, or by something else: it does not report
                 state = "No frame rate from this wallpaper yet. Press Apply to restart it."
@@ -3956,6 +4008,17 @@ def main_gui():
         def on_setting_switch(self, sw, _param, key):
             self.cfg[key] = sw.get_active()
             save_config(self.cfg)       # the background watcher reads it within 5 seconds
+
+        def on_setting_fps(self, drop, _param, choices):
+            value = choices[drop.get_selected()]
+            if value == fps_limit(self.cfg):
+                return
+            self.cfg["fps"] = value
+            save_config(self.cfg)
+            if self.cfg.get("active") and wallpaper_pid()[1] == "engine":
+                err = start_wallpaper(self.cfg)     # the engine reads its limit only at start
+                if err:
+                    self.status.set_text(err)
 
         def on_setting_gpu(self, btn, key):
             if not btn.get_active() or self.cfg.get("gpu", "auto") == key:
@@ -4358,6 +4421,7 @@ def main_gui():
             self.scale.set_value(t["scale"])
             self.off_x.set_value(t["x"])
             self.off_y.set_value(t["y"])
+            self.rotate.set_value(t["rotate"])
             self.fliph.set_active(bool(t["fliph"]))
             self.flipv.set_active(bool(t["flipv"]))
             for name, w in self.colour.items():
@@ -4366,7 +4430,7 @@ def main_gui():
             self.still.set_active(bool(t["still"]))
             self.loading = False
             self.still.set_visible(is_engine_item(self.cfg["video"]))
-            # Scene and web wallpapers only support Alignment; the rest is video-only.
+            # Colour and speed are for videos only; the rest works for every kind.
             video = not is_engine_item(self.cfg["video"])
             for w in self.video_only:
                 w.set_visible(video)
@@ -4377,6 +4441,7 @@ def main_gui():
             return {"fit": FITS[min(self.fit.get_selected(), len(FITS) - 1)],
                     "scale": int(self.scale.get_value()),
                     "x": int(self.off_x.get_value()), "y": int(self.off_y.get_value()),
+                    "rotate": int(self.rotate.get_value()),
                     "fliph": self.fliph.get_active(), "flipv": self.flipv.get_active(),
                     **{name: int(w.get_value()) for name, w in self.colour.items()},
                     "speed": int(self.speed.get_value()),
@@ -4512,10 +4577,18 @@ def main_gui():
             if self.loading or not self.cfg["video"]:
                 return
             t = self.read_tweaks()
-            self.cfg["tweaks"][self.cfg["video"]] = t
-            self.engine_dirty = is_engine_item(self.cfg["video"])
-            if not self.engine_dirty:
+            key = self.cfg["video"]
+            before = get_tweaks(self.cfg, key)
+            self.cfg["tweaks"][key] = t
+            if not is_engine_item(key):
                 apply_tweaks_live(t)      # no-op if the wallpaper is not running
+            elif before["fit"] != t["fit"] or before["still"] != t["still"]:
+                self.engine_dirty = True  # the engine reads these two only when it starts
+            elif playlist_effective(self.cfg)["video"] == key:
+                # scale, offsets, rotation and flips apply at once; an engine without the
+                # command (an older build) is restarted instead
+                if not engine_send(["@transform " + engine_transform(t)]) and is_running():
+                    self.engine_dirty = True
             if self.save_timer:
                 GLib.source_remove(self.save_timer)
             self.save_timer = GLib.timeout_add(400, self.flush_config)
@@ -4524,7 +4597,7 @@ def main_gui():
             self.save_timer = 0
             save_config(self.cfg)
             if self.engine_dirty:
-                # The engine cannot change alignment while running, so restart it.
+                # The engine cannot change alignment or still characters while running, so restart it.
                 self.engine_dirty = False
                 if is_running():
                     self.on_start(None)

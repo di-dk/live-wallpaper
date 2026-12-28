@@ -8,6 +8,8 @@ icons="$HOME/.local/share/icons/hicolor/scalable/apps"
 mkdir -p "$bin" "$apps" "$icons"
 install -m 755 "$here/wallpaper-gui" "$bin/wallpaper-gui"
 install -m 644 "$here/icon/live-wallpaper.svg" "$icons/live-wallpaper.svg"
+# fixed-size pictures left by an older install would be shown instead of the new icon
+rm -f "$HOME"/.local/share/icons/hicolor/*x*/apps/live-wallpaper.png
 cat > "$apps/wallpaper-gui.desktop" <<EOF
 [Desktop Entry]
 Type=Application
