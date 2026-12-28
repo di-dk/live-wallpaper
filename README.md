@@ -40,10 +40,13 @@ Built and tested on Pop!_OS 24.04 with the COSMIC desktop.
 - A background watcher puts the wallpaper back after the screen locks, sleeps or a display is
   switched, and restarts it if the wallpaper program dies
 - Falls back to an active display when the saved one is not connected
-- Pause on fullscreen (COSMIC): the wallpaper stops drawing while a fullscreen window has the
-  focus, and carries on when it loses it. Switch it off with the checkbox in the bottom bar
-- Optional rendering on the integrated GPU on machines with an Nvidia card: set
-  `"gpu": "integrated"` in `~/.config/wallpaper-gui/config.json` (`"auto"` is the default)
+- A Settings menu in the top bar (COSMIC):
+  - Pause when a window is fullscreen: the wallpaper stops drawing while a fullscreen window has
+    the focus, and carries on when it loses it
+  - Pause when another window is in focus: the wallpaper only moves while no window is selected
+    (this app's own window does not count)
+  - Graphics card: on machines with an Nvidia card and integrated graphics, draw the wallpaper on
+    either one
 
 ## Requirements
 
@@ -68,8 +71,9 @@ This copies the app to `~/.local/bin/wallpaper-gui`, installs its icon, adds a
 `~/.local/bin/wallpaper-fullscreen-watch` when the build tools are there.
 
 `wallpaper-fullscreen-watch` reads the window list from the compositor
-(`ext_foreign_toplevel_list_v1` and `zcosmic_toplevel_info_v1`) and prints `1` or `0` as a
-fullscreen window gains or loses the focus. The background watcher then pauses mpv, or sends
+(`ext_foreign_toplevel_list_v1` and `zcosmic_toplevel_info_v1`) and prints a line such as
+`1 1 steam` on every change: whether a fullscreen window has the focus, whether any window has
+it, and that window's app id. The background watcher then pauses mpv, or sends
 `@pause 1` to the patched engine's control pipe. `wallpaper-fullscreen-watch --list` shows what
 it sees.
 

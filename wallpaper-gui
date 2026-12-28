@@ -42,8 +42,10 @@ ENGINE_BIN = os.path.join(ENGINE_DIR, "linux-wallpaperengine")
 ENGINE_PID = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.pid")
 ENGINE_PATTERN = r"^\S*linux-wallpaperengine "
 # Pipe the engine listens on for setting changes while a wallpaper runs (LWPE_CONTROL).
-# Small helper (source in ~/src/live-wallpaper/fullscreen-watch) that prints "1"/"0" as a
-# fullscreen window gains or loses the focus; the watcher pauses the wallpaper on it.
+# Small helper (source in ~/src/live-wallpaper/fullscreen-watch) that prints
+# "<fullscreen> <focus> <app_id>" as windows gain or lose the focus; the watcher pauses the
+# wallpaper on it. This app's own window never counts as "another window".
+OWN_APP_ID = "local.wallpaper.gui"
 FULLSCREEN_WATCH = os.environ.get("WALLPAPER_FULLSCREEN_WATCH") or os.path.expanduser(
     "~/.local/bin/wallpaper-fullscreen-watch")
 ENGINE_CONTROL = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "wallpaper-gui-engine.ctl")
@@ -166,7 +168,7 @@ FITS = ["fill", "fit", "stretch"]
 FIT_LABELS = ["Fill (crop to cover)", "Fit (show whole video)", "Stretch"]
 
 DEFAULTS = {"video": "", "monitor": "", "mute": True, "loop": True,
-            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "folders": None, "tweaks": {}, "props": {},
+            "autostart": False, "gpu": "auto", "pause_fullscreen": True, "pause_focus": False, "folders": None, "tweaks": {}, "props": {},
             # Workshop tab filters that differ from the defaults: {group: [ticked tags]}
             "workshop": {},
             "sort": "name",           # order of the Installed tab: one of SORTS
@@ -1134,6 +1136,18 @@ def gpu_env(cfg, env):
     return env
 
 
+def has_nvidia_gpu():
+    try:
+        for name in os.listdir("/sys/class/drm"):
+            if re.fullmatch(r"card\d+", name):
+                with open(f"/sys/class/drm/{name}/device/vendor") as f:
+                    if f.read().strip() == "0x10de":
+                        return True
+    except OSError:
+        pass
+    return False
+
+
 def integrated_gpu():
     """DRI_PRIME name ("pci-0000_00_02_0") of the first graphics card that is not Nvidia."""
     try:
@@ -1386,15 +1400,20 @@ def main_watch(apply_now):
         except OSError:
             pass
 
-    state = {"pending": 0, "down": 0, "fullscreen": False, "paused": False, "helper": None}
+    state = {"pending": 0, "down": 0, "fullscreen": False, "focus": False, "paused": False,
+             "helper": None}
 
     def sync_pause():
-        """Pause while a fullscreen window has the focus, if the setting is on. Called on every
-        change and on every check, so a wallpaper started in the meantime is paused too."""
-        want = state["fullscreen"] and load_config().get("pause_fullscreen", True)
+        """Pause while a fullscreen window has the focus, or while any other window has it,
+        whichever of the two settings is on. Called on every change and on every check, so a
+        wallpaper started in the meantime is paused too."""
+        cfg = load_config()
+        why = ("fullscreen window" if state["fullscreen"] and cfg.get("pause_fullscreen", True)
+               else "window in focus" if state["focus"] and cfg.get("pause_focus", False) else "")
+        want = bool(why)
         if want != state["paused"]:
             state["paused"] = want
-            log("fullscreen window: wallpaper " + ("paused" if want else "resumed"))
+            log("wallpaper paused: " + why if want else "wallpaper resumed")
             pause_wallpaper(want)
         elif want:
             pause_wallpaper(True)
@@ -1406,12 +1425,14 @@ def main_watch(apply_now):
             data = b""
         if not data:                    # the helper went away; check() starts it again
             state["helper"] = None
-            state["fullscreen"] = False
+            state["fullscreen"] = state["focus"] = False
             sync_pause()
             return False
-        lines = data.split()
+        lines = data.decode("utf-8", "replace").splitlines()
         if lines:                       # several changes may arrive at once; the last one counts
-            state["fullscreen"] = lines[-1] == b"1"
+            parts = lines[-1].split(None, 2) + ["0", "0", "-"]
+            state["fullscreen"] = parts[0] == "1"
+            state["focus"] = parts[1] == "1" and parts[2] != OWN_APP_ID
             sync_pause()
         return True
 
@@ -1879,6 +1900,8 @@ def main_gui():
             self.dl_label = Gtk.Label(width_chars=6)    # fixed width: the bar must not jump about
             self.dl_btn.set_child(self.dl_label)
             bar.append(self.dl_btn)
+            bar.append(Gtk.MenuButton(label="Settings", popover=self.build_settings(),
+                                      tooltip_text="When the wallpaper pauses, and which graphics card draws it"))
             self.theme_btn = Gtk.MenuButton(label="Theme", popover=self.build_theme(),
                                             tooltip_text="Colours and light or dark mode")
             bar.append(self.theme_btn)
@@ -2034,11 +2057,6 @@ def main_gui():
             bottom.append(self.status)
             self.auto = Gtk.CheckButton(label="Start at login", active=self.cfg["autostart"])
             bottom.append(self.auto)
-            self.pause_fs = Gtk.CheckButton(label="Pause on fullscreen",
-                                            active=self.cfg.get("pause_fullscreen", True))
-            self.pause_fs.set_tooltip_text("Pause the wallpaper while a fullscreen window is in front")
-            self.pause_fs.connect("toggled", self.on_pause_fs)
-            bottom.append(self.pause_fs)
             stop = Gtk.Button(label="Stop")
             stop.connect("clicked", self.on_stop)
             bottom.append(stop)
@@ -3745,6 +3763,64 @@ def main_gui():
             self.ws_action(*jobs[0])
 
         # ---- theme ----
+        def build_settings(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.add_css_class("filter-pop")
+            box.set_size_request(400, -1)
+            box.append(label("Settings", "heading"))
+            box.append(label("Pause", "section"))
+            for key, title, hint in (
+                    ("pause_fullscreen", "When a window is fullscreen",
+                     "A game or video that fills the screen and has the focus"),
+                    ("pause_focus", "When another window is in focus",
+                     "The wallpaper only moves while no window is selected")):
+                row = Gtk.Box(spacing=10)
+                text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                text.append(label(title))
+                text.append(label(hint, "dim", wrap=True))
+                row.append(text)
+                sw = Gtk.Switch(active=bool(self.cfg.get(key, DEFAULTS[key])), valign=Gtk.Align.CENTER)
+                sw.connect("notify::active", self.on_setting_switch, key)
+                row.append(sw)
+                box.append(row)
+            if not os.access(FULLSCREEN_WATCH, os.X_OK):
+                box.append(label("The pause helper is not installed, so these have no effect. "
+                                 "Run install.sh again.", "dim", wrap=True))
+            box.append(label("Graphics card", "section"))
+            if integrated_gpu() and has_nvidia_gpu():
+                cards = Gtk.Box(spacing=2, halign=Gtk.Align.START)
+                cards.add_css_class("tabbar")
+                first = None
+                for key, text, tip in (
+                        ("auto", "Main card", "The card your screens are plugged into"),
+                        ("integrated", "Integrated", "The processor's built-in graphics; "
+                         "frees the main card, heavy scenes may stutter")):
+                    b = Gtk.ToggleButton(label=text, group=first, tooltip_text=tip)
+                    first = first or b
+                    b.add_css_class("tab")
+                    b.set_active((self.cfg.get("gpu") == "integrated") == (key == "integrated"))
+                    b.connect("toggled", self.on_setting_gpu, key)
+                    cards.append(b)
+                box.append(cards)
+                box.append(label("Changing this restarts the wallpaper.", "dim"))
+            else:
+                box.append(label("This computer has one graphics card.", "dim"))
+            return Gtk.Popover(child=box)
+
+        def on_setting_switch(self, sw, _param, key):
+            self.cfg[key] = sw.get_active()
+            save_config(self.cfg)       # the background watcher reads it within 5 seconds
+
+        def on_setting_gpu(self, btn, key):
+            if not btn.get_active() or self.cfg.get("gpu", "auto") == key:
+                return
+            self.cfg["gpu"] = key
+            save_config(self.cfg)
+            if self.cfg.get("active") and is_running():
+                err = start_wallpaper(self.cfg)
+                if err:
+                    self.status.set_text(err)
+
         def build_theme(self):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
             box.add_css_class("filter-pop")
@@ -4340,10 +4416,6 @@ def main_gui():
                 else:
                     self.status.set_text("Wallpaper is stopped")
             return True
-
-        def on_pause_fs(self, btn):
-            self.cfg["pause_fullscreen"] = btn.get_active()
-            save_config(self.cfg)       # the background watcher reads it within 5 seconds
 
         def collect(self):
             sel = self.drop.get_selected()

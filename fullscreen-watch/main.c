@@ -1,5 +1,7 @@
-/* wallpaper-fullscreen-watch: prints "1" when a fullscreen window has the focus and "0" when
- * none has, one line per change. For compositors with zcosmic_toplevel_info_v1 (COSMIC).
+/* wallpaper-fullscreen-watch: prints one line per change, "<fullscreen> <focus> <app_id>":
+ * fullscreen is 1 while a fullscreen window has the focus, focus is 1 while any window has it,
+ * app_id names the focused window ("-" for none). For compositors with
+ * zcosmic_toplevel_info_v1 (COSMIC).
  * With --any a fullscreen window counts whether focused or not (minimized ones never do).
  * --list prints every window once (F fullscreen, A focused, M minimized) and exits.
  * Exit status 2: the compositor lacks the protocols. */
@@ -22,16 +24,25 @@ struct toplevel {
 static struct ext_foreign_toplevel_list_v1 *list;
 static struct zcosmic_toplevel_info_v1 *info;
 static struct toplevel *toplevels;
-static int any_mode, last = -1;
+static int any_mode;
+static char last[128];
 
 static void report(void) {
-    int now = 0;
-    for (struct toplevel *t = toplevels; t; t = t->next)
-        if (t->fullscreen && !t->minimized && (any_mode || t->activated))
-            now = 1;
-    if (now != last) {
-        last = now;
-        printf("%d\n", now);
+    int fullscreen = 0;
+    const char *focused = NULL;
+    char line[128];
+    for (struct toplevel *t = toplevels; t; t = t->next) {
+        if (t->minimized)
+            continue;
+        if (t->fullscreen && (any_mode || t->activated))
+            fullscreen = 1;
+        if (t->activated)
+            focused = t->app_id[0] ? t->app_id : "?";
+    }
+    snprintf(line, sizeof line, "%d %d %s", fullscreen, focused != NULL, focused ? focused : "-");
+    if (strcmp(line, last)) {
+        strcpy(last, line);
+        puts(line);
         fflush(stdout);
     }
 }
